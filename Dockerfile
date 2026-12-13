@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM cgr.dev/chainguard/go:latest@sha256:a3e213fe2a31dd748899b6b97063287908be26057d3d13a7a0c82b8f432e765e AS builder
+FROM cgr.dev/chainguard/go:latest@sha256:5369471bc1326809bb83b8ca6cbf18134d459fd01ffac286984c767cf7043e35 AS builder
 
 ARG VERSION=dev
 ARG COMMIT=none

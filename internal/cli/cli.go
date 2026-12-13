@@ -73,7 +73,7 @@ func runWithFactory(argv []string, build BuildInfo, stdin io.Reader, stdout, std
 	rootFS := flag.NewFlagSet("libsentra", flag.ContinueOnError)
 	rootFS.SetOutput(stderr)
 	flagAPI := rootFS.String("api", "", "LibSentra API base URL")
-	flagKey := rootFS.String("key", "", "LibSentra API key (ls_live_...)")
+	flagKey := rootFS.String("key", "", "LibSentra API key (prefer LIBSENTRA_API_KEY; visible in ps if passed via CLI)")
 	flagFailOn := rootFS.String("fail-on", "", "Policy gate threshold: malicious, suspicious, or none")
 	flagFormat := rootFS.String("format", "", "Output format: table, json, sarif, cyclonedx, or markdown")
 	flagOut := rootFS.String("out", "", "Write rendered output to file")
@@ -230,7 +230,7 @@ func dispatch(ctx context.Context, opts *runtimeOpts, sub string, args []string,
 
 func attachCommonFlags(fs *flag.FlagSet, opts *runtimeOpts) (apiFlag, keyFlag, failFlag, fmtFlag, outFlag *string) {
 	apiFlag = fs.String("api", opts.apiURL, "LibSentra API base URL")
-	keyFlag = fs.String("key", opts.apiKey, "LibSentra API key (ls_live_...)")
+	keyFlag = fs.String("key", opts.apiKey, "LibSentra API key (prefer LIBSENTRA_API_KEY; visible in ps if passed via CLI)")
 	failFlag = fs.String("fail-on", string(opts.failOn), "Policy gate: malicious, suspicious, or none")
 	fmtFlag = fs.String("format", string(opts.format), "Output format: table, json, sarif, cyclonedx, or markdown")
 	outFlag = fs.String("out", opts.outPath, "Write output to file")
@@ -402,6 +402,9 @@ func runManifestAlias(ctx context.Context, opts *runtimeOpts, args []string, fac
 		return errUsage
 	}
 	if err := applyCommonFlags(opts, apiFlag, keyFlag, failFlag, fmtFlag, outFlag, factory); err != nil {
+		return err
+	}
+	if err := requireKey(opts); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
@@ -866,7 +869,7 @@ Commands:
 
 Global Flags:
   --api URL               LibSentra API base URL (default https://libsentra.com)
-  --key KEY               LibSentra API key (or LIBSENTRA_API_KEY)
+  --key KEY               LibSentra API key (prefer LIBSENTRA_API_KEY or saved login; visible in ps if passed via CLI)
   --fail-on LEVEL         Policy threshold: malicious (default), suspicious, or none
   --format FMT            Output format: table (default), json, sarif, cyclonedx, or markdown
   --out FILE              Write rendered output to FILE in addition to stdout

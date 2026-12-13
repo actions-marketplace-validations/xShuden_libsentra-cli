@@ -28,7 +28,11 @@ inputs:
   version:
     description: "libsentra CLI release tag (e.g. v0.1.5) or latest"
     required: false
-    default: "latest"
+    default: "v0.1.5"
+  verify-signature:
+    description: "Verify Cosign keyless bundle when available: auto (default), true (strict), or false"
+    required: false
+    default: "auto"
   api-url:
     description: "LibSentra API base URL"
     required: false
@@ -49,10 +53,11 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - name: Install libsentra CLI (SHA256 verified)
+    - name: Install libsentra CLI (SHA256 + Cosign verified)
       shell: bash
       env:
         LIBSENTRA_VERSION: ${{ inputs.version }}
+        VERIFY_SIGNATURE: ${{ inputs.verify-signature }}
       run: |
         set -euo pipefail
         OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -76,6 +81,26 @@ runs:
         ARCHIVE="libsentra_${OS}_${ARCH}.tar.gz"
         curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
         curl -fsSL "${BASE_URL}/checksums.txt" -o "${TMP_DIR}/checksums.txt"
+
+        if [ "${VERIFY_SIGNATURE}" != "false" ]; then
+          COSIGN_IDENTITY_RE='^https://github\.com/xShuden/libsentra-cli/\.github/workflows/release\.yml@refs/tags/v'
+          COSIGN_ISSUER='https://token.actions.githubusercontent.com'
+          if curl -fsSL "${BASE_URL}/checksums.txt.sigstore.json" -o "${TMP_DIR}/checksums.txt.sigstore.json" 2>/dev/null; then
+            if command -v cosign >/dev/null 2>&1; then
+              cosign verify-blob \
+                --bundle "${TMP_DIR}/checksums.txt.sigstore.json" \
+                --certificate-identity-regexp "${COSIGN_IDENTITY_RE}" \
+                --certificate-oidc-issuer "${COSIGN_ISSUER}" \
+                "${TMP_DIR}/checksums.txt"
+            elif [ "${VERIFY_SIGNATURE}" = "true" ]; then
+              echo "verify-signature=true requires cosign in PATH" >&2
+              exit 1
+            fi
+          elif [ "${VERIFY_SIGNATURE}" = "true" ]; then
+            echo "checksums.txt.sigstore.json not found for version ${LIBSENTRA_VERSION}" >&2
+            exit 1
+          fi
+        fi
 
         (
           cd "${TMP_DIR}"

@@ -2,7 +2,12 @@ package cli
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -330,5 +335,155 @@ func TestScanSBOMCycloneDXOutputAndPolicy(t *testing.T) {
 	written, err := os.ReadFile(filepath.Join(ws, "out.cdx.json"))
 	if err != nil || !strings.Contains(string(written), `"bomFormat": "CycloneDX"`) {
 		t.Fatalf("expected CycloneDX output file, err=%v content=%s", err, written)
+	}
+}
+
+func TestCredentialsV3EnvelopeAADTampersAndMigration(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("HOME", cfgHome)
+
+	const secretKey = "ls_live_v3_secret_987"
+	path, err := saveCredentials(credentialsFile{
+		APIKey:    secretKey,
+		APIURL:    "https://libsentra.com",
+		Email:     "dev@example.com",
+		UpdatedAt: "2026-12-14T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("saveCredentials: %v", err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env credentialsEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Version != credEnvelopeVersion {
+		t.Fatalf("version = %d, want %d", env.Version, credEnvelopeVersion)
+	}
+
+	// Tampering api_url must fail GCM AAD authentication.
+	env.APIURL = "https://evil.example.com"
+	tampered, err := json.MarshalIndent(env, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadCredentials(); err == nil {
+		t.Fatal("expected AAD mismatch error after tampering api_url")
+	}
+
+	// Legacy v2 envelope must still load and auto-upgrade to v3.
+	dir := filepath.Dir(path)
+	masterRaw, err := os.ReadFile(localKeyPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	master, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(masterRaw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	salt := make([]byte, credSaltSize)
+	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
+		t.Fatal(err)
+	}
+	v2Key := deriveAESKeyLegacyV2(master, salt)
+	block, err := aes.NewCipher(v2Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		t.Fatal(err)
+	}
+	ct := gcm.Seal(nil, nonce, []byte("ls_live_legacy_v2"), nil)
+	v2Env := credentialsEnvelope{
+		Version:   legacyV2EnvelopeVersion,
+		Salt:      base64.StdEncoding.EncodeToString(salt),
+		Nonce:     base64.StdEncoding.EncodeToString(nonce),
+		EncAPIKey: base64.StdEncoding.EncodeToString(ct),
+		APIURL:    "https://libsentra.com",
+	}
+	v2Raw, err := json.Marshal(v2Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, v2Raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, legacy, err := loadCredentials()
+	if err != nil || legacy || loaded.APIKey != "ls_live_legacy_v2" {
+		t.Fatalf("v2 load = (%+v, legacy=%v, err=%v)", loaded, legacy, err)
+	}
+	afterV2Raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var upgraded credentialsEnvelope
+	if err := json.Unmarshal(afterV2Raw, &upgraded); err != nil || upgraded.Version != credEnvelopeVersion {
+		t.Fatalf("expected auto-upgrade to v3, got %s (err=%v)", afterV2Raw, err)
+	}
+
+	// Legacy plaintext v0 auto-migrates to encrypted v3.
+	if err := os.WriteFile(path, []byte(`{"api_key":"ls_live_plain_v0","api_url":"https://libsentra.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, legacy, err = loadCredentials()
+	if err != nil || legacy || loaded.APIKey != "ls_live_plain_v0" {
+		t.Fatalf("plaintext migration = (%+v, legacy=%v, err=%v)", loaded, legacy, err)
+	}
+	afterPlain, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(afterPlain), "ls_live_plain_v0") {
+		t.Fatalf("plaintext key survived migration: %s", afterPlain)
+	}
+
+	// Symlink rejection for credentials.json and .key.
+	decoy := filepath.Join(t.TempDir(), "decoy")
+	if err := os.WriteFile(decoy, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(path)
+	if err := os.Symlink(decoy, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadCredentials(); err == nil {
+		t.Fatal("expected symlink credentials.json rejection")
+	}
+	_ = os.Remove(path)
+	if err := os.WriteFile(path, afterPlain, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(localKeyPath(dir))
+	if err := os.Symlink(decoy, localKeyPath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadCredentials(); err == nil {
+		t.Fatal("expected symlink .key rejection")
+	}
+}
+
+func TestManifestAliasRequiresAPIKey(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("HOME", cfgHome)
+	t.Setenv("LIBSENTRA_API_KEY", "")
+
+	var out, errBuf bytes.Buffer
+	code := runWithFactory([]string{"manifest", "package-lock.json"}, BuildInfo{}, strings.NewReader(""), &out, &errBuf, testFactory("https://libsentra.com"))
+	if code != ExitUsage || !strings.Contains(errBuf.String(), "error: API key required") {
+		t.Fatalf("manifest missing key: code=%d, err=%q", code, errBuf.String())
 	}
 }
