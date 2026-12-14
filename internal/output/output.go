@@ -79,9 +79,28 @@ func WriteRawJSON(w io.Writer, raw []byte) error {
 	return err
 }
 
-// MergeSARIF combines multiple raw SARIF 2.1.0 documents into one log.
+// MergeSARIF validates and combines one or more raw SARIF 2.1.0 documents into one log.
 func MergeSARIF(docs [][]byte) ([]byte, error) {
+	type sarifContainer struct {
+		Schema  string            `json:"$schema"`
+		Version string            `json:"version"`
+		Runs    []json.RawMessage `json:"runs"`
+	}
+	validateDoc := func(raw []byte) (sarifContainer, error) {
+		var doc sarifContainer
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return sarifContainer{}, fmt.Errorf("parse SARIF document: %w", err)
+		}
+		if !strings.HasPrefix(strings.TrimSpace(doc.Version), "2.1") || doc.Runs == nil {
+			return sarifContainer{}, fmt.Errorf("invalid SARIF 2.1 document: missing version or runs")
+		}
+		return doc, nil
+	}
+
 	if len(docs) == 1 {
+		if _, err := validateDoc(docs[0]); err != nil {
+			return nil, err
+		}
 		var pretty bytes.Buffer
 		if err := json.Indent(&pretty, docs[0], "", "  "); err == nil {
 			pretty.WriteByte('\n')
@@ -90,20 +109,15 @@ func MergeSARIF(docs [][]byte) ([]byte, error) {
 		return append(bytes.TrimSpace(docs[0]), '\n'), nil
 	}
 
-	type sarifContainer struct {
-		Schema  string            `json:"$schema"`
-		Version string            `json:"version"`
-		Runs    []json.RawMessage `json:"runs"`
-	}
 	merged := sarifContainer{
 		Schema:  "https://json.schemastore.org/sarif-2.1.0.json",
 		Version: "2.1.0",
 		Runs:    make([]json.RawMessage, 0, len(docs)),
 	}
 	for _, raw := range docs {
-		var doc sarifContainer
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			return nil, fmt.Errorf("parse SARIF document: %w", err)
+		doc, err := validateDoc(raw)
+		if err != nil {
+			return nil, err
 		}
 		if doc.Schema != "" {
 			merged.Schema = doc.Schema
@@ -667,6 +681,16 @@ func escapeMD(s string) string {
 	r = strings.ReplaceAll(r, ">", "&gt;")
 	r = strings.ReplaceAll(r, "[", "\\[")
 	r = strings.ReplaceAll(r, "]", "\\]")
+	r = strings.ReplaceAll(r, "*", "\\*")
+	r = strings.ReplaceAll(r, "_", "\\_")
+	r = strings.ReplaceAll(r, "~", "\\~")
+	r = strings.ReplaceAll(r, "#", "\\#")
+	// Break GFM autolink detection without altering visible semantics.
+	r = strings.ReplaceAll(r, "https://", "https\\://")
+	r = strings.ReplaceAll(r, "http://", "http\\://")
+	r = strings.ReplaceAll(r, "HTTPS://", "HTTPS\\://")
+	r = strings.ReplaceAll(r, "HTTP://", "HTTP\\://")
+	r = strings.ReplaceAll(r, "www.", "www\\.")
 	r = strings.ReplaceAll(r, "\t", "    ")
 	r = strings.ReplaceAll(r, "\n", " ")
 	return strings.TrimSpace(r)

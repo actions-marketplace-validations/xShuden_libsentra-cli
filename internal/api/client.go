@@ -196,6 +196,10 @@ func isPrivateOrRestrictedIP(ip net.IP) bool {
 	}
 	if v4 := ip.To4(); v4 != nil {
 		ip = v4
+		// Block RFC 6598 CGNAT (100.64.0.0/10), including cloud metadata overlays like 100.100.100.200.
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return true
+		}
 	}
 	return ip.IsLoopback() ||
 		ip.IsPrivate() ||

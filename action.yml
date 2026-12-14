@@ -42,9 +42,9 @@ inputs:
     required: false
     default: ${{ github.token }}
   version:
-    description: "libsentra CLI release tag (e.g. v0.1.9) or latest"
+    description: "libsentra CLI release tag (e.g. v0.1.10) or latest"
     required: false
-    default: "v0.1.9"
+    default: "v0.1.10"
   verify-signature:
     description: "Verify Cosign keyless bundle when available: auto (default), true (strict), or false"
     required: false
@@ -57,6 +57,10 @@ inputs:
     description: "Optional .libsentra.json config path"
     required: false
     default: ".libsentra.json"
+  ignore-repo-config:
+    description: "Ignore repository .libsentra.json exclude_paths/ignore_purls in untrusted fork-PR policy gates (true/false)"
+    required: false
+    default: "false"
 
 outputs:
   exit-code:
@@ -144,41 +148,60 @@ runs:
         INPUT_COMMENT_PR: ${{ inputs.comment-pr }}
         INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
         INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_IGNORE_REPO_CONFIG: ${{ inputs.ignore-repo-config }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: |
         set +e
         FMT="${INPUT_FORMAT}"
         OUT_ARGS=()
+        CONFIG_ARGS=(--config "${INPUT_CONFIG}")
+        if [ "${INPUT_IGNORE_REPO_CONFIG}" = "true" ]; then
+          CONFIG_ARGS+=(--ignore-repo-config)
+        fi
         SARIF_OUT="${INPUT_SARIF_FILE}"
         if [ "${INPUT_UPLOAD_SARIF}" = "true" ] && [ -z "${SARIF_OUT}" ]; then
           SARIF_OUT="libsentra.sarif"
         fi
+        write_gh_output() {
+          local k="$1" v="$2"
+          case "${v}" in
+            *$'\n'*|*$'\r'*)
+              echo "Invalid newline in GitHub Action output ${k}" >&2
+              exit 2
+              ;;
+          esac
+          {
+            echo "${k}<<LIBSENTRA_EOF"
+            printf '%s\n' "${v}"
+            echo "LIBSENTRA_EOF"
+          } >> "${GITHUB_OUTPUT}"
+        }
         if [ -n "${SARIF_OUT}" ]; then
           FMT="sarif"
           OUT_ARGS=(--out "${SARIF_OUT}")
-          echo "sarif-file=${SARIF_OUT}" >> "${GITHUB_OUTPUT}"
+          write_gh_output "sarif-file" "${SARIF_OUT}"
         elif [ -n "${INPUT_STIX_FILE}" ]; then
           FMT="stix"
           OUT_ARGS=(--out "${INPUT_STIX_FILE}")
-          echo "stix-file=${INPUT_STIX_FILE}" >> "${GITHUB_OUTPUT}"
+          write_gh_output "stix-file" "${INPUT_STIX_FILE}"
         fi
 
         libsentra \
           --api "${LIBSENTRA_API_URL}" \
           --fail-on "${INPUT_FAIL_ON}" \
           --format "${FMT}" \
-          --config "${INPUT_CONFIG}" \
+          "${CONFIG_ARGS[@]}" \
           "${OUT_ARGS[@]}" \
           scan "${INPUT_PATH}"
         RC=$?
-        echo "exit-code=${RC}" >> "${GITHUB_OUTPUT}"
+        write_gh_output "exit-code" "${RC}"
 
         SUMMARY_FILE="${RUNNER_TEMP}/libsentra-summary.md"
         libsentra \
           --api "${LIBSENTRA_API_URL}" \
           --fail-on none \
           --format markdown \
-          --config "${INPUT_CONFIG}" \
+          "${CONFIG_ARGS[@]}" \
           scan "${INPUT_PATH}" > "${SUMMARY_FILE}" 2>/dev/null || true
 
         if [ -s "${SUMMARY_FILE}" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -244,6 +267,6 @@ PY
 
     - name: Upload SARIF to GitHub Code Scanning
       if: always() && inputs.upload-sarif == 'true' && steps.scan.outputs.sarif-file != ''
-      uses: github/codeql-action/upload-sarif@v3
+      uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3
       with:
         sarif_file: ${{ steps.scan.outputs.sarif-file }}

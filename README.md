@@ -116,7 +116,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Scan dependencies & workflows with LibSentra
-        uses: xShuden/libsentra-cli@v0.1.9
+        uses: xShuden/libsentra-cli@v0.1.10
         with:
           api-key: ${{ secrets.LIBSENTRA_API_KEY }}
           path: "."
@@ -126,6 +126,8 @@ jobs:
 ```
 
 Setting `comment-pr: "true"` posts or updates a single sticky summary comment on every pull request, and `upload-sarif: "true"` automatically publishes SARIF 2.1.0 findings to the repository **Security** tab.
+
+> **Fork-PR Security Note:** Never check out untrusted pull request head code inside a `pull_request_target` workflow with write tokens (`pull-requests: write` / `GH_TOKEN`). For strict policy gates on untrusted PRs, pass `ignore-repo-config: "true"` so repository-controlled `.libsentra.json` files cannot exclude manifests or ignore blocked PURLs.
 
 ---
 

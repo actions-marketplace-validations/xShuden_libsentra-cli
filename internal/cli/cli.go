@@ -9,6 +9,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,6 +80,7 @@ func runWithFactory(argv []string, build BuildInfo, stdin io.Reader, stdout, std
 	flagFormat := rootFS.String("format", "", "Output format: table, json, sarif, cyclonedx, stix, or markdown")
 	flagOut := rootFS.String("out", "", "Write rendered output to file")
 	flagConfig := rootFS.String("config", ".libsentra.json", "Optional project config JSON path")
+	flagIgnoreRepoConfig := rootFS.Bool("ignore-repo-config", false, "Ignore repository .libsentra.json exclusions/ignores (recommended in fork-PR CI gates)")
 	flagAllowExternal := rootFS.Bool("allow-external-paths", false, "Allow reading/writing paths outside the current working directory")
 	flagAllowPrivate := rootFS.Bool("allow-private-api", false, "Allow private/internal HTTPS API hosts")
 	flagHelp := rootFS.Bool("help", false, "Show usage")
@@ -111,10 +114,16 @@ func runWithFactory(argv []string, build BuildInfo, stdin io.Reader, stdout, std
 		return ExitOK
 	}
 
-	proj, err := loadProjectConfig(*flagConfig, *flagAllowExternal)
-	if err != nil {
-		fmt.Fprintf(stderr, "error: load config %q: %v\n", *flagConfig, err)
-		return ExitUsage
+	var (
+		proj projectConfig
+		err  error
+	)
+	if !*flagIgnoreRepoConfig {
+		proj, err = loadProjectConfig(*flagConfig, *flagAllowExternal)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: load config %q: %v\n", *flagConfig, err)
+			return ExitUsage
+		}
 	}
 
 	creds, legacyPlaintext, credErr := loadCredentials()
@@ -127,11 +136,20 @@ func runWithFactory(argv []string, build BuildInfo, stdin io.Reader, stdout, std
 	resolvedURL := firstNonEmpty(*flagAPI, os.Getenv("LIBSENTRA_API_URL"), creds.APIURL, api.DefaultBaseURL)
 	resolvedKey := firstNonEmpty(*flagKey, os.Getenv("LIBSENTRA_API_KEY"), creds.APIKey)
 
+	if err := checkAllowedAPIOrigin(resolvedURL, resolvedKey, os.Getenv("LIBSENTRA_ALLOWED_API_HOSTS"), stderr); err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return ExitUsage
+	}
+
 	failRaw := firstNonEmpty(*flagFailOn, os.Getenv("LIBSENTRA_FAIL_ON"), proj.FailOn, string(policy.ThresholdMalicious))
 	threshold, err := policy.ParseThreshold(failRaw)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return ExitUsage
+	}
+	if !*flagIgnoreRepoConfig && threshold != policy.ThresholdNone && (len(proj.ExcludePaths) > 0 || len(proj.IgnorePURLs) > 0) {
+		fmt.Fprintf(stderr, "warning: repo config %q active (exclude_paths=%d, ignore_purls=%d); pass --ignore-repo-config in untrusted fork-PR gates\n",
+			*flagConfig, len(proj.ExcludePaths), len(proj.IgnorePURLs))
 	}
 
 	fmtRaw := firstNonEmpty(*flagFormat, os.Getenv("LIBSENTRA_FORMAT"), string(output.FormatTable))
@@ -536,13 +554,15 @@ func scanFiles(ctx context.Context, opts *runtimeOpts, baseDir string, files []s
 		return err
 	}
 
+	const maxAggregateBatchBytes = 64 << 20
 	var (
-		sarifDocs [][]byte
-		cdxDocs   [][]byte
-		stixDocs  [][]byte
-		items     []output.BatchReportItem
-		lastRL    api.RateLimit
-		violated  bool
+		sarifDocs      [][]byte
+		cdxDocs        [][]byte
+		stixDocs       [][]byte
+		items          []output.BatchReportItem
+		aggregateBytes int
+		lastRL         api.RateLimit
+		violated       bool
 	)
 
 	apiFormat := "json"
@@ -578,6 +598,10 @@ func scanFiles(ctx context.Context, opts *runtimeOpts, baseDir string, files []s
 		}
 		if resp.RateLimit.Present {
 			lastRL = resp.RateLimit
+		}
+		aggregateBytes += len(resp.Body)
+		if aggregateBytes > maxAggregateBatchBytes {
+			return fmt.Errorf("aggregate scan response size exceeded %d byte limit", maxAggregateBatchBytes)
 		}
 
 		if opts.format == output.FormatSARIF {
@@ -836,7 +860,7 @@ func emitToOutput(opts *runtimeOpts, render func(io.Writer) error) error {
 		return err
 	}
 	data := []byte(buf.String())
-	if err := writeFileAtomic(safeOut, data, 0o644); err != nil {
+	if err := writeFileAtomic(safeOut, data, 0o600); err != nil {
 		return fmt.Errorf("write output file %s: %w", opts.outPath, err)
 	}
 	_, err = opts.stdout.Write(data)
@@ -903,6 +927,35 @@ func normalizeEcosystem(raw string) (string, bool) {
 	}
 }
 
+func checkAllowedAPIOrigin(rawURL, apiKey, rawAllowlist string, stderr io.Writer) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return nil
+	}
+	if allowRaw := strings.TrimSpace(rawAllowlist); allowRaw != "" {
+		allowed := false
+		for _, item := range strings.Split(allowRaw, ",") {
+			if strings.EqualFold(strings.TrimSpace(item), host) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return fmt.Errorf("API host %q is not permitted by LIBSENTRA_ALLOWED_API_HOSTS", host)
+		}
+	}
+	if strings.TrimSpace(apiKey) != "" && host != "libsentra.com" && host != "localhost" {
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			fmt.Fprintf(stderr, "warning: sending API key to non-default API host %q\n", host)
+		}
+	}
+	return nil
+}
+
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if t := strings.TrimSpace(v); t != "" {
@@ -942,6 +995,7 @@ Global Flags:
   --format FMT            Output format: table (default), json, sarif, cyclonedx, stix, or markdown
   --out FILE              Write rendered output to FILE in addition to stdout
   --config FILE           Project config path (default .libsentra.json)
+  --ignore-repo-config    Ignore repo .libsentra.json exclusions/ignores in CI gates
   --allow-external-paths  Allow file inputs/outputs outside working directory
   --allow-private-api     Allow private/internal HTTPS API endpoints
 
