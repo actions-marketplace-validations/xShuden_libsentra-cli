@@ -106,6 +106,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
   security-events: write
 
 jobs:
@@ -114,19 +115,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Scan dependencies with LibSentra
+      - name: Scan dependencies & workflows with LibSentra
         uses: xShuden/libsentra-cli@v0.1.8
         with:
           api-key: ${{ secrets.LIBSENTRA_API_KEY }}
           path: "."
           fail-on: "malicious"
-          sarif-file: "libsentra.sarif"
+          comment-pr: "true"
+          upload-sarif: "true"
+```
 
-      - name: Upload SARIF to GitHub Code Scanning
-        if: always()
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: "libsentra.sarif"
+Setting `comment-pr: "true"` posts or updates a single sticky summary comment on every pull request, and `upload-sarif: "true"` automatically publishes SARIF 2.1.0 findings to the repository **Security** tab.
+
+---
+
+## README Security Badges
+
+Show repository and dependency verification status in your README:
+
+```md
+[![Protected by LibSentra](https://libsentra.com/badge/protected.svg)](https://libsentra.com)
+
+<!-- Live verdict badge for a specific package version -->
+[![LibSentra](https://libsentra.com/badge/packages/npm/lodash/4.17.21.svg)](https://libsentra.com/packages/npm/lodash/4.17.21)
 ```
 
 ---

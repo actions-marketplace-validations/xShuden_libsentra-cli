@@ -1,5 +1,5 @@
 name: "LibSentra Supply-Chain Security Scan"
-description: "Scan dependency manifests, SBOMs, and GitHub Actions workflows for supply-chain threats with LibSentra and upload SARIF 2.1.0 or STIX 2.1 results."
+description: "Scan dependency manifests, SBOMs, and GitHub Actions workflows for supply-chain threats with LibSentra, comment PRs, and upload SARIF 2.1.0 or STIX 2.1 results."
 author: "LibSentra"
 branding:
   icon: "shield"
@@ -29,6 +29,18 @@ inputs:
     description: "Optional path to write a STIX 2.1 IOC bundle"
     required: false
     default: ""
+  comment-pr:
+    description: "Post or update a sticky LibSentra summary comment on pull_request events (true/false)"
+    required: false
+    default: "false"
+  upload-sarif:
+    description: "Automatically upload SARIF 2.1.0 findings to GitHub Code Scanning (true/false)"
+    required: false
+    default: "false"
+  github-token:
+    description: "GitHub token used to post sticky PR comments when comment-pr is true"
+    required: false
+    default: ${{ github.token }}
   version:
     description: "libsentra CLI release tag (e.g. v0.1.8) or latest"
     required: false
@@ -129,15 +141,22 @@ runs:
         INPUT_FORMAT: ${{ inputs.format }}
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
         INPUT_STIX_FILE: ${{ inputs.stix-file }}
+        INPUT_COMMENT_PR: ${{ inputs.comment-pr }}
+        INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
         INPUT_CONFIG: ${{ inputs.config }}
+        GH_TOKEN: ${{ inputs.github-token }}
       run: |
         set +e
         FMT="${INPUT_FORMAT}"
         OUT_ARGS=()
-        if [ -n "${INPUT_SARIF_FILE}" ]; then
+        SARIF_OUT="${INPUT_SARIF_FILE}"
+        if [ "${INPUT_UPLOAD_SARIF}" = "true" ] && [ -z "${SARIF_OUT}" ]; then
+          SARIF_OUT="libsentra.sarif"
+        fi
+        if [ -n "${SARIF_OUT}" ]; then
           FMT="sarif"
-          OUT_ARGS=(--out "${INPUT_SARIF_FILE}")
-          echo "sarif-file=${INPUT_SARIF_FILE}" >> "${GITHUB_OUTPUT}"
+          OUT_ARGS=(--out "${SARIF_OUT}")
+          echo "sarif-file=${SARIF_OUT}" >> "${GITHUB_OUTPUT}"
         elif [ -n "${INPUT_STIX_FILE}" ]; then
           FMT="stix"
           OUT_ARGS=(--out "${INPUT_STIX_FILE}")
@@ -154,12 +173,77 @@ runs:
         RC=$?
         echo "exit-code=${RC}" >> "${GITHUB_OUTPUT}"
 
-        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-          libsentra \
-            --api "${LIBSENTRA_API_URL}" \
-            --fail-on none \
-            --format markdown \
-            --config "${INPUT_CONFIG}" \
-            scan "${INPUT_PATH}" >> "${GITHUB_STEP_SUMMARY}" || true
+        SUMMARY_FILE="${RUNNER_TEMP}/libsentra-summary.md"
+        libsentra \
+          --api "${LIBSENTRA_API_URL}" \
+          --fail-on none \
+          --format markdown \
+          --config "${INPUT_CONFIG}" \
+          scan "${INPUT_PATH}" > "${SUMMARY_FILE}" 2>/dev/null || true
+
+        if [ -s "${SUMMARY_FILE}" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          cat "${SUMMARY_FILE}" >> "${GITHUB_STEP_SUMMARY}" || true
+        fi
+
+        if [ "${INPUT_COMMENT_PR}" = "true" ] && [ -n "${GH_TOKEN}" ] && [ -s "${SUMMARY_FILE}" ]; then
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME:-}" = "pull_request_target" ]; then
+            if command -v python3 >/dev/null 2>&1 && [ -f "${GITHUB_EVENT_PATH:-}" ]; then
+              python3 - "${GITHUB_EVENT_PATH}" "${SUMMARY_FILE}" <<'PY' || true
+import json, os, sys, urllib.request
+
+event_path, summary_path = sys.argv[1], sys.argv[2]
+repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+token = os.environ.get("GH_TOKEN", "").strip()
+api_base = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+if not repo or not token:
+    sys.exit(0)
+
+with open(event_path, "r", encoding="utf-8") as f:
+    ev = json.load(f)
+pr_num = (ev.get("pull_request") or {}).get("number") or ev.get("number")
+if not pr_num:
+    sys.exit(0)
+
+with open(summary_path, "r", encoding="utf-8") as f:
+    summary = f.read().strip()
+if not summary:
+    sys.exit(0)
+
+marker = "<!-- libsentra-scan-comment -->"
+body = f"{marker}\n{summary}\n\n<sub>Scanned with <a href=\"https://libsentra.com\">LibSentra</a></sub>"
+headers = {
+    "Authorization": f"Bearer {token}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "Content-Type": "application/json",
+    "User-Agent": "libsentra-action",
+}
+
+def gh_req(method, url, payload=None):
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode("utf-8") or "{}")
+
+comments_url = f"{api_base}/repos/{repo}/issues/{pr_num}/comments?per_page=100"
+existing_id = None
+for item in gh_req("GET", comments_url):
+    if marker in (item.get("body") or ""):
+        existing_id = item.get("id")
+        break
+
+if existing_id:
+    gh_req("PATCH", f"{api_base}/repos/{repo}/issues/comments/{existing_id}", {"body": body})
+else:
+    gh_req("POST", f"{api_base}/repos/{repo}/issues/{pr_num}/comments", {"body": body})
+PY
+            fi
+          fi
         fi
         exit "${RC}"
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: always() && inputs.upload-sarif == 'true' && steps.scan.outputs.sarif-file != ''
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-file }}
