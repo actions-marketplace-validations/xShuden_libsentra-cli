@@ -192,3 +192,45 @@ func TestParseFormatAndMergeSTIX(t *testing.T) {
 		t.Fatalf("unexpected merged STIX bundle: type=%q id=%q objs=%d", out.Type, out.ID, len(out.Objects))
 	}
 }
+
+func TestRenderBatchWorkflowFindings(t *testing.T) {
+	items := []BatchReportItem{
+		{
+			Path: ".github/workflows/ci.yml",
+			Result: api.BatchScanResult{
+				ManifestType: "github-workflow",
+				Summary: api.BatchSummary{
+					WorkflowFindings: 1,
+					Malicious:        1,
+					HighestVerdict:   "MALICIOUS",
+					OverallPolicy:    "BLOCK",
+				},
+				WorkflowFindings: []api.WorkflowFinding{
+					{
+						RuleID:   "GHA-006",
+						Severity: "critical",
+						Title:    "Compromised GitHub Action tj-actions/changed-files",
+						File:     ".github/workflows/ci.yml",
+						Line:     12,
+					},
+				},
+			},
+		},
+	}
+
+	var tb bytes.Buffer
+	if err := RenderBatchReports(&tb, items, FormatTable, api.RateLimit{}); err != nil {
+		t.Fatalf("RenderBatchReports(table) failed: %v", err)
+	}
+	if !strings.Contains(tb.String(), "[CRITICAL] GHA-006 (.github/workflows/ci.yml:12)") {
+		t.Fatalf("unexpected workflow table output:\n%s", tb.String())
+	}
+
+	var md bytes.Buffer
+	if err := RenderBatchReports(&md, items, FormatMarkdown, api.RateLimit{}); err != nil {
+		t.Fatalf("RenderBatchReports(markdown) failed: %v", err)
+	}
+	if !strings.Contains(md.String(), "#### Workflow Security Findings") || !strings.Contains(md.String(), "GHA-006") {
+		t.Fatalf("unexpected workflow markdown output:\n%s", md.String())
+	}
+}

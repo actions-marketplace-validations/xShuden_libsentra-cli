@@ -104,3 +104,30 @@ func TestCheckSTIXWithIgnoreAndHashMismatch(t *testing.T) {
 		t.Fatal("clean STIX bundle must pass suspicious threshold")
 	}
 }
+
+func TestCheckBatchWorkflowFindings(t *testing.T) {
+	staticOnly := api.BatchScanResult{
+		ManifestType: "github-workflow",
+		Summary:      api.BatchSummary{WorkflowFindings: 1, HighestVerdict: "SUSPICIOUS", OverallPolicy: "REVIEW"},
+		WorkflowFindings: []api.WorkflowFinding{
+			{RuleID: "GHA-002", Severity: "high", Title: "Unpinned action tag"},
+		},
+	}
+	if CheckBatch(staticOnly, ThresholdMalicious, nil) {
+		t.Fatal("static GHA-002 finding must not fail malicious threshold")
+	}
+	if !CheckBatch(staticOnly, ThresholdSuspicious, nil) {
+		t.Fatal("static GHA-002 finding must fail suspicious threshold")
+	}
+
+	compromised := api.BatchScanResult{
+		ManifestType: "github-workflow",
+		Summary:      api.BatchSummary{WorkflowFindings: 1, Malicious: 1, HighestVerdict: "MALICIOUS", OverallPolicy: "BLOCK"},
+		WorkflowFindings: []api.WorkflowFinding{
+			{RuleID: "GHA-006", Severity: "critical", Title: "Compromised action"},
+		},
+	}
+	if !CheckBatch(compromised, ThresholdMalicious, nil) {
+		t.Fatal("GHA-006 compromised action must fail malicious threshold")
+	}
+}

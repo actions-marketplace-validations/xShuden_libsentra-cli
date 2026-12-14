@@ -400,6 +400,7 @@ func RenderBatchReports(w io.Writer, items []BatchReportItem, format Format, rl 
 			bundle.Summary.Error += item.Result.Summary.Error
 			bundle.Summary.HashVerified += item.Result.Summary.HashVerified
 			bundle.Summary.HashMismatches += item.Result.Summary.HashMismatches
+			bundle.Summary.WorkflowFindings += item.Result.Summary.WorkflowFindings
 			bundle.Manifests = append(bundle.Manifests, struct {
 				Path   string              `json:"path"`
 				Result api.BatchScanResult `json:"result"`
@@ -413,7 +414,7 @@ func RenderBatchReports(w io.Writer, items []BatchReportItem, format Format, rl 
 		return WriteRawJSON(w, b)
 	}
 
-	var totDeps, totClean, totSusp, totMal, totInc, totErr, totPending, totHashMis, totAIComp int
+	var totDeps, totClean, totSusp, totMal, totInc, totErr, totPending, totHashMis, totAIComp, totWorkflow int
 	for _, item := range items {
 		s := item.Result.Summary
 		totDeps += s.TotalDependencies
@@ -425,6 +426,11 @@ func RenderBatchReports(w io.Writer, items []BatchReportItem, format Format, rl 
 		totPending += s.NotAnalyzed
 		totHashMis += s.HashMismatches
 		totAIComp += len(item.Result.AIComponents)
+		if s.WorkflowFindings > 0 {
+			totWorkflow += s.WorkflowFindings
+		} else {
+			totWorkflow += len(item.Result.WorkflowFindings)
+		}
 	}
 
 	if format == FormatMarkdown {
@@ -434,6 +440,9 @@ func RenderBatchReports(w io.Writer, items []BatchReportItem, format Format, rl 
 			len(items), totDeps, totClean, totSusp, totMal, totPending)
 		if totHashMis > 0 || totAIComp > 0 {
 			fmt.Fprintf(w, "- **SBOM / AI Checks:** %d hash mismatches, %d AI components\n", totHashMis, totAIComp)
+		}
+		if totWorkflow > 0 {
+			fmt.Fprintf(w, "- **GitHub Actions Workflows:** %d security findings\n", totWorkflow)
 		}
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "| Manifest | Dependencies | Clean | Suspicious | Malicious | Pending | Policy |")
@@ -470,6 +479,28 @@ func RenderBatchReports(w io.Writer, items []BatchReportItem, format Format, rl 
 				fmt.Fprintln(w, row)
 			}
 		}
+		var wfRows []string
+		for _, item := range items {
+			for _, wf := range item.Result.WorkflowFindings {
+				loc := fmt.Sprintf("%s:%d", wf.File, wf.Line)
+				if wf.Line <= 0 {
+					loc = wf.File
+				}
+				if loc == "" {
+					loc = item.Path
+				}
+				wfRows = append(wfRows, fmt.Sprintf("| `%s` | `%s` | %s | `%s` | %s |",
+					escapeMD(item.Path), escapeMD(wf.RuleID), escapeMD(strings.ToUpper(wf.Severity)), escapeMD(loc), escapeMD(wf.Title)))
+			}
+		}
+		if len(wfRows) > 0 {
+			fmt.Fprintln(w, "\n#### Workflow Security Findings")
+			fmt.Fprintln(w, "| Workflow | Rule | Severity | Location | Issue |")
+			fmt.Fprintln(w, "|---|---|---|---|---|")
+			for _, row := range wfRows {
+				fmt.Fprintln(w, row)
+			}
+		}
 		return nil
 	}
 
@@ -483,7 +514,7 @@ func RenderBatchReports(w io.Writer, items []BatchReportItem, format Format, rl 
 	if len(items) > 1 {
 		fmt.Fprintf(tw, "TOTAL (%d)\t%d\t%d\t%d\t%d\t%d\t%s\n",
 			len(items), totDeps, totClean, totSusp, totMal, totPending,
-			overallPolicyFromCounts(totMal, totSusp, totInc, totErr, totHashMis))
+			overallPolicyFromCounts(totMal, totSusp, totInc, totErr, totHashMis, totWorkflow))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -510,6 +541,20 @@ func RenderBatchReports(w io.Writer, items []BatchReportItem, format Format, rl 
 				fmt.Fprintf(w, "  [%s] %s (%s): %s\n",
 					sanitizeTerminal(badge), sanitizeTerminal(dep.PURL), sanitizeTerminal(item.Path), sanitizeTerminal(top))
 			}
+		}
+	}
+	for _, item := range items {
+		for _, wf := range item.Result.WorkflowFindings {
+			if !anyFlagged {
+				fmt.Fprintln(w)
+				anyFlagged = true
+			}
+			loc := item.Path
+			if wf.Line > 0 {
+				loc = fmt.Sprintf("%s:%d", item.Path, wf.Line)
+			}
+			fmt.Fprintf(w, "  [%s] %s (%s): %s\n",
+				sanitizeTerminal(strings.ToUpper(wf.Severity)), sanitizeTerminal(wf.RuleID), sanitizeTerminal(loc), sanitizeTerminal(wf.Title))
 		}
 	}
 	if totAIComp > 0 {
@@ -565,14 +610,14 @@ func RenderDiff(w io.Writer, d api.DiffResult, format Format, raw []byte, rl api
 }
 
 func overallPolicyFromSummary(s api.BatchSummary) string {
-	return overallPolicyFromCounts(s.Malicious, s.Suspicious, s.Inconclusive, s.Error, s.HashMismatches)
+	return overallPolicyFromCounts(s.Malicious, s.Suspicious, s.Inconclusive, s.Error, s.HashMismatches, s.WorkflowFindings)
 }
 
-func overallPolicyFromCounts(mal, susp, inc, errCnt, hashMis int) string {
+func overallPolicyFromCounts(mal, susp, inc, errCnt, hashMis, wf int) string {
 	switch {
 	case mal > 0:
 		return "BLOCK"
-	case susp > 0 || inc > 0 || errCnt > 0 || hashMis > 0:
+	case susp > 0 || inc > 0 || errCnt > 0 || hashMis > 0 || wf > 0:
 		return "REVIEW"
 	default:
 		return "ALLOW"

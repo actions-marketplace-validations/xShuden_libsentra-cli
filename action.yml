@@ -1,5 +1,5 @@
 name: "LibSentra Supply-Chain Security Scan"
-description: "Scan dependency manifests and lockfiles for supply-chain malware with LibSentra and upload SARIF 2.1.0 results."
+description: "Scan dependency manifests, SBOMs, and GitHub Actions workflows for supply-chain threats with LibSentra and upload SARIF 2.1.0 or STIX 2.1 results."
 author: "LibSentra"
 branding:
   icon: "shield"
@@ -30,9 +30,9 @@ inputs:
     required: false
     default: ""
   version:
-    description: "libsentra CLI release tag (e.g. v0.1.7) or latest"
+    description: "libsentra CLI release tag (e.g. v0.1.8) or latest"
     required: false
-    default: "v0.1.7"
+    default: "v0.1.8"
   verify-signature:
     description: "Verify Cosign keyless bundle when available: auto (default), true (strict), or false"
     required: false

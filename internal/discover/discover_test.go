@@ -13,6 +13,8 @@ func TestFindManifestsSkipsIgnoredAndAppliesExcludes(t *testing.T) {
 		"package-lock.json",
 		"backend/requirements.txt",
 		"backend/requirements-dev.txt",
+		".github/workflows/ci.yml",
+		".github/workflows/release.yaml",
 		"rust/Cargo.lock",
 		"php/composer.lock",
 		"dart/pubspec.lock",
@@ -24,6 +26,7 @@ func TestFindManifestsSkipsIgnoredAndAppliesExcludes(t *testing.T) {
 		"vendor/cache/composer.lock",
 		".git/hooks/requirements.txt",
 		"examples/demo/go.mod",
+		"examples/.github/workflows/demo.yml",
 		"README.md",
 	}
 	for _, rel := range files {
@@ -41,6 +44,8 @@ func TestFindManifestsSkipsIgnoredAndAppliesExcludes(t *testing.T) {
 		t.Fatalf("FindManifests failed: %v", err)
 	}
 	want := []string{
+		".github/workflows/ci.yml",
+		".github/workflows/release.yaml",
 		"backend/requirements-dev.txt",
 		"backend/requirements.txt",
 		"bom.json",

@@ -374,8 +374,22 @@ type BatchSummary struct {
 	Error             int    `json:"error"`
 	HashVerified      int    `json:"hash_verified,omitempty"`
 	HashMismatches    int    `json:"hash_mismatches,omitempty"`
+	WorkflowFindings  int    `json:"workflow_findings,omitempty"`
 	HighestVerdict    string `json:"highest_verdict,omitempty"`
 	OverallPolicy     string `json:"overall_policy"`
+}
+
+// WorkflowFinding models a security issue detected in a GitHub Actions workflow YAML file.
+type WorkflowFinding struct {
+	RuleID      string `json:"rule_id"`
+	Severity    string `json:"severity"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	File        string `json:"file,omitempty"`
+	Line        int    `json:"line,omitempty"`
+	Job         string `json:"job,omitempty"`
+	Step        string `json:"step,omitempty"`
+	Remediation string `json:"remediation,omitempty"`
 }
 
 // AIComponentSummary models an AI model or dataset entry extracted from an SBOM/AIBOM.
@@ -391,17 +405,18 @@ type AIComponentSummary struct {
 
 // BatchScanResult models POST /api/v1/batch/manifest?format=json.
 type BatchScanResult struct {
-	SchemaVersion string               `json:"schema_version"`
-	GeneratedAt   time.Time            `json:"generated_at"`
-	Filename      string               `json:"filename"`
-	ManifestType  string               `json:"manifest_type"`
-	SBOMFormat    string               `json:"sbom_format,omitempty"`
-	Authenticated bool                 `json:"authenticated"`
-	SkippedLines  int                  `json:"skipped_lines,omitempty"`
-	Truncated     bool                 `json:"truncated,omitempty"`
-	Summary       BatchSummary         `json:"summary"`
-	Dependencies  []DependencyResult   `json:"dependencies"`
-	AIComponents  []AIComponentSummary `json:"ai_components,omitempty"`
+	SchemaVersion    string               `json:"schema_version"`
+	GeneratedAt      time.Time            `json:"generated_at"`
+	Filename         string               `json:"filename"`
+	ManifestType     string               `json:"manifest_type"`
+	SBOMFormat       string               `json:"sbom_format,omitempty"`
+	Authenticated    bool                 `json:"authenticated"`
+	SkippedLines     int                  `json:"skipped_lines,omitempty"`
+	Truncated        bool                 `json:"truncated,omitempty"`
+	Summary          BatchSummary         `json:"summary"`
+	Dependencies     []DependencyResult   `json:"dependencies"`
+	AIComponents     []AIComponentSummary `json:"ai_components,omitempty"`
+	WorkflowFindings []WorkflowFinding    `json:"workflow_findings,omitempty"`
 }
 
 // DiffFinding models an added or removed finding in GET /api/v1/diff.

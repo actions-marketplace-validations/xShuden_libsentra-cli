@@ -79,11 +79,16 @@ func CheckBatch(res api.BatchScanResult, threshold Threshold, ignore IgnoreSet) 
 	if threshold == ThresholdNone {
 		return false
 	}
+	for _, wf := range res.WorkflowFindings {
+		if workflowFindingViolates(wf, threshold) {
+			return true
+		}
+	}
 	if len(res.Dependencies) == 0 {
 		if res.Summary.Malicious > 0 {
 			return true
 		}
-		if threshold == ThresholdSuspicious && (res.Summary.Suspicious > 0 || res.Summary.HashMismatches > 0) {
+		if threshold == ThresholdSuspicious && (res.Summary.Suspicious > 0 || res.Summary.HashMismatches > 0 || res.Summary.WorkflowFindings > 0) {
 			return true
 		}
 		return exceedsVerdict(res.Summary.HighestVerdict, threshold)
@@ -100,6 +105,21 @@ func CheckBatch(res api.BatchScanResult, threshold Threshold, ignore IgnoreSet) 
 		}
 	}
 	return false
+}
+
+func workflowFindingViolates(wf api.WorkflowFinding, threshold Threshold) bool {
+	if strings.EqualFold(strings.TrimSpace(wf.RuleID), "GHA-006") {
+		return threshold == ThresholdMalicious || threshold == ThresholdSuspicious
+	}
+	if threshold != ThresholdSuspicious {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(wf.Severity)) {
+	case "critical", "high", "medium":
+		return true
+	default:
+		return false
+	}
 }
 
 // CheckDiff reports whether a version diff violates either escalation or threshold.

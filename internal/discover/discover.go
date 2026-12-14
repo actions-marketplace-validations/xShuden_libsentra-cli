@@ -68,6 +68,15 @@ func IsManifestFilename(name string) bool {
 	return false
 }
 
+// IsWorkflowPath reports whether relSlash points to a GitHub Actions workflow YAML file.
+func IsWorkflowPath(relSlash string) bool {
+	lower := strings.ToLower(strings.TrimSpace(filepath.ToSlash(relSlash)))
+	if !(strings.HasPrefix(lower, ".github/workflows/") || strings.Contains(lower, "/.github/workflows/")) {
+		return false
+	}
+	return strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".yaml")
+}
+
 // FindManifests walks root recursively and returns sorted relative paths of supported manifests.
 func FindManifests(root string, excludePatterns []string) ([]string, error) {
 	absRoot, err := filepath.Abs(root)
@@ -114,7 +123,7 @@ func FindManifests(root string, excludePatterns []string) ([]string, error) {
 		if matchesAnyExclude(relSlash, excludes) {
 			return nil
 		}
-		if IsManifestFilename(d.Name()) {
+		if IsManifestFilename(d.Name()) || IsWorkflowPath(relSlash) {
 			found = append(found, relSlash)
 		}
 		return nil
