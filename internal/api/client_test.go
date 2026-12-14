@@ -146,3 +146,35 @@ func TestClientDoesNotRetryAuthOrQuotaErrors(t *testing.T) {
 		t.Fatal("API key must never appear in error output")
 	}
 }
+
+func TestClientSTIXLookupAndScanManifest(t *testing.T) {
+	var seenLookupQuery, seenBatchQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/lookup":
+			seenLookupQuery = r.URL.RawQuery
+			w.Header().Set("Content-Type", "application/stix+json;version=2.1")
+			_, _ = w.Write([]byte(`{"type":"bundle","id":"bundle--lookup","objects":[]}`))
+		case "/api/v1/batch/manifest":
+			seenBatchQuery = r.URL.RawQuery
+			w.Header().Set("Content-Type", "application/stix+json;version=2.1")
+			_, _ = w.Write([]byte(`{"type":"bundle","id":"bundle--batch","objects":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cli, err := NewClient(srv.URL, "ls_live_stix", "0.1.7", WithBackoff(func(int) time.Duration { return 0 }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lResp, err := cli.LookupSTIX(context.Background(), "pkg:npm/lodash@4.17.21")
+	if err != nil || !strings.Contains(seenLookupQuery, "format=stix") || !strings.Contains(string(lResp.Body), "bundle--lookup") {
+		t.Fatalf("LookupSTIX failed: err=%v q=%q body=%s", err, seenLookupQuery, string(lResp.Body))
+	}
+	bResp, err := cli.ScanManifest(context.Background(), "bom.json", "stix", []byte(`{}`))
+	if err != nil || !strings.Contains(seenBatchQuery, "format=stix") || !strings.Contains(string(bResp.Body), "bundle--batch") {
+		t.Fatalf("ScanManifest STIX failed: err=%v q=%q body=%s", err, seenBatchQuery, string(bResp.Body))
+	}
+}

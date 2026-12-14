@@ -18,17 +18,21 @@ inputs:
     required: false
     default: "malicious"
   format:
-    description: "Output format: table, json, sarif, cyclonedx, or markdown"
+    description: "Output format: table, json, sarif, cyclonedx, stix, or markdown"
     required: false
     default: "table"
   sarif-file:
     description: "Optional path to write a SARIF 2.1.0 report"
     required: false
     default: ""
-  version:
-    description: "libsentra CLI release tag (e.g. v0.1.6) or latest"
+  stix-file:
+    description: "Optional path to write a STIX 2.1 IOC bundle"
     required: false
-    default: "v0.1.6"
+    default: ""
+  version:
+    description: "libsentra CLI release tag (e.g. v0.1.7) or latest"
+    required: false
+    default: "v0.1.7"
   verify-signature:
     description: "Verify Cosign keyless bundle when available: auto (default), true (strict), or false"
     required: false
@@ -49,6 +53,9 @@ outputs:
   sarif-file:
     description: "Path to generated SARIF report when requested"
     value: ${{ steps.scan.outputs.sarif-file }}
+  stix-file:
+    description: "Path to generated STIX 2.1 bundle when requested"
+    value: ${{ steps.scan.outputs.stix-file }}
 
 runs:
   using: "composite"
@@ -121,6 +128,7 @@ runs:
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_FORMAT: ${{ inputs.format }}
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_STIX_FILE: ${{ inputs.stix-file }}
         INPUT_CONFIG: ${{ inputs.config }}
       run: |
         set +e
@@ -130,6 +138,10 @@ runs:
           FMT="sarif"
           OUT_ARGS=(--out "${INPUT_SARIF_FILE}")
           echo "sarif-file=${INPUT_SARIF_FILE}" >> "${GITHUB_OUTPUT}"
+        elif [ -n "${INPUT_STIX_FILE}" ]; then
+          FMT="stix"
+          OUT_ARGS=(--out "${INPUT_STIX_FILE}")
+          echo "stix-file=${INPUT_STIX_FILE}" >> "${GITHUB_OUTPUT}"
         fi
 
         libsentra \

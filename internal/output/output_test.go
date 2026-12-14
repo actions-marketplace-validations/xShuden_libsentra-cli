@@ -165,3 +165,30 @@ func TestMergeCycloneDXAndHashMismatchRender(t *testing.T) {
 		t.Fatalf("unexpected table output:\n%s", tb.String())
 	}
 }
+
+func TestParseFormatAndMergeSTIX(t *testing.T) {
+	for _, raw := range []string{"stix", "stix2", "stix-json"} {
+		f, err := ParseFormat(raw)
+		if err != nil || f != FormatSTIX {
+			t.Fatalf("ParseFormat(%q) = (%q, %v)", raw, f, err)
+		}
+	}
+
+	b1 := []byte(`{"type":"bundle","id":"bundle--1","objects":[{"type":"identity","id":"identity--1"},{"type":"software","id":"software--1","name":"lodash"}]}`)
+	b2 := []byte(`{"type":"bundle","id":"bundle--2","objects":[{"type":"identity","id":"identity--1"},{"type":"malware","id":"malware--2","name":"evil"}]}`)
+	merged, err := MergeSTIX([][]byte{b1, b2})
+	if err != nil {
+		t.Fatalf("MergeSTIX failed: %v", err)
+	}
+	var out struct {
+		Type    string            `json:"type"`
+		ID      string            `json:"id"`
+		Objects []json.RawMessage `json:"objects"`
+	}
+	if err := json.Unmarshal(merged, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Type != "bundle" || out.ID != "bundle--1" || len(out.Objects) != 3 {
+		t.Fatalf("unexpected merged STIX bundle: type=%q id=%q objs=%d", out.Type, out.ID, len(out.Objects))
+	}
+}

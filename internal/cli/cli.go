@@ -75,7 +75,7 @@ func runWithFactory(argv []string, build BuildInfo, stdin io.Reader, stdout, std
 	flagAPI := rootFS.String("api", "", "LibSentra API base URL")
 	flagKey := rootFS.String("key", "", "LibSentra API key (prefer LIBSENTRA_API_KEY; visible in ps if passed via CLI)")
 	flagFailOn := rootFS.String("fail-on", "", "Policy gate threshold: malicious, suspicious, or none")
-	flagFormat := rootFS.String("format", "", "Output format: table, json, sarif, cyclonedx, or markdown")
+	flagFormat := rootFS.String("format", "", "Output format: table, json, sarif, cyclonedx, stix, or markdown")
 	flagOut := rootFS.String("out", "", "Write rendered output to file")
 	flagConfig := rootFS.String("config", ".libsentra.json", "Optional project config JSON path")
 	flagAllowExternal := rootFS.Bool("allow-external-paths", false, "Allow reading/writing paths outside the current working directory")
@@ -232,7 +232,7 @@ func attachCommonFlags(fs *flag.FlagSet, opts *runtimeOpts) (apiFlag, keyFlag, f
 	apiFlag = fs.String("api", opts.apiURL, "LibSentra API base URL")
 	keyFlag = fs.String("key", "", "LibSentra API key (prefer LIBSENTRA_API_KEY; visible in ps if passed via CLI)")
 	failFlag = fs.String("fail-on", string(opts.failOn), "Policy gate: malicious, suspicious, or none")
-	fmtFlag = fs.String("format", string(opts.format), "Output format: table, json, sarif, cyclonedx, or markdown")
+	fmtFlag = fs.String("format", string(opts.format), "Output format: table, json, sarif, cyclonedx, stix, or markdown")
 	outFlag = fs.String("out", opts.outPath, "Write output to file")
 	return
 }
@@ -383,6 +383,26 @@ func runLookup(ctx context.Context, opts *runtimeOpts, args []string, factory cl
 	if err := requireKey(opts); err != nil {
 		return err
 	}
+	if opts.format == output.FormatSTIX {
+		stixResp, err := opts.client.LookupSTIX(ctx, fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		merged, err := output.MergeSTIX([][]byte{stixResp.Body})
+		if err != nil {
+			return err
+		}
+		if err := emitToOutput(opts, func(w io.Writer) error {
+			_, wErr := w.Write(merged)
+			return wErr
+		}); err != nil {
+			return err
+		}
+		if policy.CheckSTIX(stixResp.Body, opts.failOn, opts.ignore) {
+			return errPolicyFailed
+		}
+		return nil
+	}
 	res, meta, err := opts.client.Lookup(ctx, fs.Arg(0))
 	if err != nil {
 		return err
@@ -446,6 +466,29 @@ func runScan(ctx context.Context, opts *runtimeOpts, args []string, factory clie
 	}
 
 	if strings.HasPrefix(strings.ToLower(target), "pkg:") {
+		if opts.format == output.FormatSTIX {
+			if _, _, err := opts.client.Scan(ctx, target); err != nil {
+				return err
+			}
+			stixResp, err := opts.client.LookupSTIX(ctx, target)
+			if err != nil {
+				return err
+			}
+			merged, err := output.MergeSTIX([][]byte{stixResp.Body})
+			if err != nil {
+				return err
+			}
+			if err := emitToOutput(opts, func(w io.Writer) error {
+				_, wErr := w.Write(merged)
+				return wErr
+			}); err != nil {
+				return err
+			}
+			if policy.CheckSTIX(stixResp.Body, opts.failOn, opts.ignore) {
+				return errPolicyFailed
+			}
+			return nil
+		}
 		rep, meta, err := opts.client.Scan(ctx, target)
 		if err != nil {
 			return err
@@ -496,6 +539,7 @@ func scanFiles(ctx context.Context, opts *runtimeOpts, baseDir string, files []s
 	var (
 		sarifDocs [][]byte
 		cdxDocs   [][]byte
+		stixDocs  [][]byte
 		items     []output.BatchReportItem
 		lastRL    api.RateLimit
 		violated  bool
@@ -507,6 +551,8 @@ func scanFiles(ctx context.Context, opts *runtimeOpts, baseDir string, files []s
 		apiFormat = "sarif"
 	case output.FormatCycloneDX:
 		apiFormat = "cyclonedx"
+	case output.FormatSTIX:
+		apiFormat = "stix"
 	}
 
 	for _, relOrPath := range files {
@@ -548,6 +594,13 @@ func scanFiles(ctx context.Context, opts *runtimeOpts, baseDir string, files []s
 			}
 			continue
 		}
+		if opts.format == output.FormatSTIX {
+			stixDocs = append(stixDocs, resp.Body)
+			if policy.CheckSTIX(resp.Body, opts.failOn, opts.ignore) {
+				violated = true
+			}
+			continue
+		}
 
 		var parsed api.BatchScanResult
 		if err := json.Unmarshal(resp.Body, &parsed); err != nil {
@@ -577,6 +630,17 @@ func scanFiles(ctx context.Context, opts *runtimeOpts, baseDir string, files []s
 		}
 	case output.FormatCycloneDX:
 		merged, err := output.MergeCycloneDX(cdxDocs)
+		if err != nil {
+			return err
+		}
+		if err := emitToOutput(opts, func(w io.Writer) error {
+			_, wErr := w.Write(merged)
+			return wErr
+		}); err != nil {
+			return err
+		}
+	case output.FormatSTIX:
+		merged, err := output.MergeSTIX(stixDocs)
 		if err != nil {
 			return err
 		}
@@ -875,7 +939,7 @@ Global Flags:
   --api URL               LibSentra API base URL (default https://libsentra.com)
   --key KEY               LibSentra API key (prefer LIBSENTRA_API_KEY or saved login; visible in ps if passed via CLI)
   --fail-on LEVEL         Policy threshold: malicious (default), suspicious, or none
-  --format FMT            Output format: table (default), json, sarif, cyclonedx, or markdown
+  --format FMT            Output format: table (default), json, sarif, cyclonedx, stix, or markdown
   --out FILE              Write rendered output to FILE in addition to stdout
   --config FILE           Project config path (default .libsentra.json)
   --allow-external-paths  Allow file inputs/outputs outside working directory

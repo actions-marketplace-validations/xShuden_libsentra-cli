@@ -239,6 +239,76 @@ func CheckCycloneDX(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
 	}
 }
 
+// CheckSTIX evaluates a raw STIX 2.1 bundle JSON payload against threshold.
+func CheckSTIX(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
+	if threshold == ThresholdNone || len(raw) == 0 {
+		return false
+	}
+	var bundle struct {
+		Objects []struct {
+			Type            string   `json:"type"`
+			Name            string   `json:"name"`
+			XLibSentraPURL  string   `json:"x_libsentra_purl"`
+			XLibSentraVerd  string   `json:"x_libsentra_verdict"`
+			Labels          []string `json:"labels"`
+		} `json:"objects"`
+	}
+	if err := json.Unmarshal(raw, &bundle); err != nil {
+		return false
+	}
+
+	var (
+		sawSoftware            bool
+		unignoredSoftwareCount int
+		softwareMalicious      bool
+		softwareSuspicious     bool
+		labelMalicious         bool
+		labelSuspicious        bool
+		labelHashMismatch      bool
+	)
+	for _, obj := range bundle.Objects {
+		switch obj.Type {
+		case "software":
+			sawSoftware = true
+			if obj.XLibSentraPURL != "" && ignore.Contains(obj.XLibSentraPURL) {
+				continue
+			}
+			unignoredSoftwareCount++
+			if strings.EqualFold(obj.XLibSentraVerd, "MALICIOUS") {
+				softwareMalicious = true
+			} else if strings.EqualFold(obj.XLibSentraVerd, "SUSPICIOUS") {
+				softwareSuspicious = true
+			}
+		case "malware":
+			for _, lbl := range obj.Labels {
+				switch strings.ToLower(strings.TrimSpace(lbl)) {
+				case "libsentra:verdict:malicious":
+					labelMalicious = true
+				case "libsentra:verdict:suspicious":
+					labelSuspicious = true
+				case "integrity:sha256-mismatch":
+					labelHashMismatch = true
+				}
+			}
+		}
+	}
+	if sawSoftware && unignoredSoftwareCount == 0 {
+		return false
+	}
+
+	hasMalicious := softwareMalicious || (!sawSoftware && labelMalicious)
+	hasSuspicious := softwareSuspicious || labelHashMismatch || (!sawSoftware && labelSuspicious)
+
+	switch threshold {
+	case ThresholdMalicious:
+		return hasMalicious
+	case ThresholdSuspicious:
+		return hasMalicious || hasSuspicious
+	default:
+		return false
+	}
+}
+
 func exceedsVerdict(v string, threshold Threshold) bool {
 	norm := strings.ToUpper(strings.TrimSpace(v))
 	switch threshold {

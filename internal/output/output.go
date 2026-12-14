@@ -22,6 +22,7 @@ const (
 	FormatJSON      Format = "json"
 	FormatSARIF     Format = "sarif"
 	FormatCycloneDX Format = "cyclonedx"
+	FormatSTIX      Format = "stix"
 	FormatMarkdown  Format = "markdown"
 )
 
@@ -36,10 +37,12 @@ func ParseFormat(raw string) (Format, error) {
 		return FormatSARIF, nil
 	case "cyclonedx", "cdx", "cyclonedx-json":
 		return FormatCycloneDX, nil
+	case "stix", "stix2", "stix-json":
+		return FormatSTIX, nil
 	case "markdown", "md":
 		return FormatMarkdown, nil
 	default:
-		return "", fmt.Errorf("invalid format %q (expected table, json, sarif, cyclonedx, or markdown)", raw)
+		return "", fmt.Errorf("invalid format %q (expected table, json, sarif, cyclonedx, stix, or markdown)", raw)
 	}
 }
 
@@ -195,6 +198,62 @@ func MergeCycloneDX(docs [][]byte) ([]byte, error) {
 				seenVuln[idProbe.ID] = struct{}{}
 			}
 			merged.Vulnerabilities = append(merged.Vulnerabilities, vulnRaw)
+		}
+	}
+
+	b, err := json.MarshalIndent(merged, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+// MergeSTIX combines multiple STIX 2.1 bundle JSON payloads into a single bundle,
+// keeping the first bundle ID and deduplicating objects by STIX id.
+func MergeSTIX(docs [][]byte) ([]byte, error) {
+	if len(docs) == 0 {
+		return []byte(`{"type":"bundle","objects":[]}` + "\n"), nil
+	}
+	if len(docs) == 1 {
+		var pretty bytes.Buffer
+		if err := json.Indent(&pretty, docs[0], "", "  "); err == nil {
+			pretty.WriteByte('\n')
+			return pretty.Bytes(), nil
+		}
+		return append(bytes.TrimSpace(docs[0]), '\n'), nil
+	}
+
+	type stixBundle struct {
+		Type    string            `json:"type"`
+		ID      string            `json:"id"`
+		Objects []json.RawMessage `json:"objects"`
+	}
+
+	merged := stixBundle{
+		Type:    "bundle",
+		Objects: make([]json.RawMessage, 0),
+	}
+	seenIDs := make(map[string]struct{})
+	for idx, raw := range docs {
+		var doc stixBundle
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return nil, fmt.Errorf("parse STIX bundle: %w", err)
+		}
+		if idx == 0 && doc.ID != "" {
+			merged.ID = doc.ID
+		}
+		for _, objRaw := range doc.Objects {
+			var probe struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(objRaw, &probe)
+			if probe.ID != "" {
+				if _, exists := seenIDs[probe.ID]; exists {
+					continue
+				}
+				seenIDs[probe.ID] = struct{}{}
+			}
+			merged.Objects = append(merged.Objects, objRaw)
 		}
 	}
 

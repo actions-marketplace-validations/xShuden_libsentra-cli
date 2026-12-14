@@ -81,3 +81,26 @@ func TestCheckCycloneDXAndHashMismatch(t *testing.T) {
 		t.Fatal("suspicious threshold must fail batch on hash mismatch")
 	}
 }
+
+func TestCheckSTIXWithIgnoreAndHashMismatch(t *testing.T) {
+	malBundle := []byte(`{"type":"bundle","objects":[{"type":"software","x_libsentra_purl":"pkg:npm/evil@1.0.0","x_libsentra_verdict":"MALICIOUS"},{"type":"malware","labels":["libsentra:verdict:malicious"]}]}`)
+	if !CheckSTIX(malBundle, ThresholdMalicious, nil) {
+		t.Fatal("expected CheckSTIX to fail on malicious software/malware bundle")
+	}
+	if CheckSTIX(malBundle, ThresholdMalicious, NewIgnoreSet([]string{"pkg:npm/evil@1.0.0"})) {
+		t.Fatal("expected ignored PURL to pass CheckSTIX")
+	}
+
+	mismatchBundle := []byte(`{"type":"bundle","objects":[{"type":"software","x_libsentra_purl":"pkg:pypi/requests@2.32.3","x_libsentra_verdict":"NO_MALWARE_DETECTED"},{"type":"malware","labels":["integrity:sha256-mismatch"]}]}`)
+	if CheckSTIX(mismatchBundle, ThresholdMalicious, nil) {
+		t.Fatal("malicious threshold should not fail on hash mismatch only")
+	}
+	if !CheckSTIX(mismatchBundle, ThresholdSuspicious, nil) {
+		t.Fatal("suspicious threshold must fail on STIX hash mismatch")
+	}
+
+	cleanBundle := []byte(`{"type":"bundle","objects":[{"type":"software","x_libsentra_purl":"pkg:npm/lodash@4.17.21","x_libsentra_verdict":"NO_MALWARE_DETECTED"}]}`)
+	if CheckSTIX(cleanBundle, ThresholdSuspicious, nil) {
+		t.Fatal("clean STIX bundle must pass suspicious threshold")
+	}
+}

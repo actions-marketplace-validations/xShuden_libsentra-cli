@@ -463,6 +463,12 @@ func (c *Client) Lookup(ctx context.Context, purl string) (LookupResult, Respons
 	return out, resp, nil
 }
 
+// LookupSTIX calls GET /api/v1/lookup?purl=...&format=stix for an analyzed report.
+func (c *Client) LookupSTIX(ctx context.Context, purl string) (Response, error) {
+	path := "/api/v1/lookup?purl=" + url.QueryEscape(strings.TrimSpace(purl)) + "&format=stix"
+	return c.do(ctx, http.MethodGet, path, "", nil)
+}
+
 // Scan calls POST /api/v1/scans for a single PURL.
 func (c *Client) Scan(ctx context.Context, purl string) (PackageReport, Response, error) {
 	payload, err := json.Marshal(map[string]string{"purl": strings.TrimSpace(purl)})
@@ -488,7 +494,7 @@ func (c *Client) Scan(ctx context.Context, purl string) (PackageReport, Response
 	return rep, resp, nil
 }
 
-// ScanManifest calls POST /api/v1/batch/manifest?filename=...&format=json|sarif|cyclonedx.
+// ScanManifest calls POST /api/v1/batch/manifest?filename=...&format=json|sarif|cyclonedx|stix.
 func (c *Client) ScanManifest(ctx context.Context, filename string, format string, body []byte) (Response, error) {
 	if int64(len(body)) > MaxManifestBytes {
 		return Response{}, fmt.Errorf("manifest %q exceeds %d MiB limit", filename, MaxManifestBytes>>20)
@@ -499,6 +505,8 @@ func (c *Client) ScanManifest(ctx context.Context, filename string, format strin
 		fmtParam = "sarif"
 	case "cyclonedx", "cdx", "cyclonedx-json":
 		fmtParam = "cyclonedx"
+	case "stix", "stix2", "stix-json":
+		fmtParam = "stix"
 	default:
 		fmtParam = "json"
 	}

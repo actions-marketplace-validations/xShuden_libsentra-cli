@@ -530,3 +530,57 @@ func TestAuthStatusRendersDailyAnalysisCap(t *testing.T) {
 		t.Fatalf("expected DAILY ANALYSIS CAP and 1000 in output, got:\n%s", out.String())
 	}
 }
+
+func TestCLIExportSTIXLookupAndMultiManifestMerge(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("HOME", cfgHome)
+	t.Setenv("LIBSENTRA_API_KEY", "ls_live_stix_cli_test")
+
+	ws := t.TempDir()
+	prevWD, _ := os.Getwd()
+	if err := os.Chdir(ws); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(prevWD) }()
+
+	if err := os.WriteFile("requirements.txt", []byte("evil-pkg==1.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("package-lock.json", []byte(`{"name":"demo","lockfileVersion":3,"packages":{"node_modules/lodash":{"version":"4.17.21"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/stix+json;version=2.1")
+		switch r.URL.Path {
+		case "/api/v1/lookup":
+			_, _ = w.Write([]byte(`{"type":"bundle","id":"bundle--single","objects":[{"type":"software","id":"software--1","name":"lodash","x_libsentra_purl":"pkg:npm/lodash@4.17.21","x_libsentra_verdict":"NO_MALWARE_DETECTED"}]}`))
+		case "/api/v1/batch/manifest":
+			fn := r.URL.Query().Get("filename")
+			if strings.Contains(fn, "requirements.txt") {
+				_, _ = w.Write([]byte(`{"type":"bundle","id":"bundle--req","objects":[{"type":"identity","id":"identity--ls"},{"type":"software","id":"software--evil","name":"evil-pkg","x_libsentra_purl":"pkg:pypi/evil-pkg@1.0.0","x_libsentra_verdict":"MALICIOUS"},{"type":"malware","id":"malware--evil","labels":["libsentra:verdict:malicious"]}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"type":"bundle","id":"bundle--pkg","objects":[{"type":"identity","id":"identity--ls"},{"type":"software","id":"software--lodash","name":"lodash","x_libsentra_purl":"pkg:npm/lodash@4.17.21","x_libsentra_verdict":"NO_MALWARE_DETECTED"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var lOut, lErr bytes.Buffer
+	lCode := runWithFactory([]string{"--format", "stix", "lookup", "pkg:npm/lodash@4.17.21"}, BuildInfo{}, strings.NewReader(""), &lOut, &lErr, testFactory(srv.URL))
+	if lCode != ExitOK || !strings.Contains(lOut.String(), `"id": "bundle--single"`) {
+		t.Fatalf("lookup --format stix failed: code=%d err=%q out=%q", lCode, lErr.String(), lOut.String())
+	}
+
+	var sOut, sErr bytes.Buffer
+	sCode := runWithFactory([]string{"--format", "stix", "scan", "."}, BuildInfo{}, strings.NewReader(""), &sOut, &sErr, testFactory(srv.URL))
+	if sCode != ExitPolicyFailed {
+		t.Fatalf("scan --format stix code=%d, want %d (err=%q out=%q)", sCode, ExitPolicyFailed, sErr.String(), sOut.String())
+	}
+	if !strings.Contains(sOut.String(), `"type": "bundle"`) || strings.Count(sOut.String(), `"identity--ls"`) != 1 {
+		t.Fatalf("expected deduplicated merged STIX bundle output, got:\n%s", sOut.String())
+	}
+}
