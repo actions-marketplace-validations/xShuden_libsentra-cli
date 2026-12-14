@@ -26,9 +26,9 @@ inputs:
     required: false
     default: ""
   version:
-    description: "libsentra CLI release tag (e.g. v0.1.5) or latest"
+    description: "libsentra CLI release tag (e.g. v0.1.6) or latest"
     required: false
-    default: "v0.1.5"
+    default: "v0.1.6"
   verify-signature:
     description: "Verify Cosign keyless bundle when available: auto (default), true (strict), or false"
     required: false

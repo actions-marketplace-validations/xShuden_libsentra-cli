@@ -230,7 +230,7 @@ func dispatch(ctx context.Context, opts *runtimeOpts, sub string, args []string,
 
 func attachCommonFlags(fs *flag.FlagSet, opts *runtimeOpts) (apiFlag, keyFlag, failFlag, fmtFlag, outFlag *string) {
 	apiFlag = fs.String("api", opts.apiURL, "LibSentra API base URL")
-	keyFlag = fs.String("key", opts.apiKey, "LibSentra API key (prefer LIBSENTRA_API_KEY; visible in ps if passed via CLI)")
+	keyFlag = fs.String("key", "", "LibSentra API key (prefer LIBSENTRA_API_KEY; visible in ps if passed via CLI)")
 	failFlag = fs.String("fail-on", string(opts.failOn), "Policy gate: malicious, suspicious, or none")
 	fmtFlag = fs.String("format", string(opts.format), "Output format: table, json, sarif, cyclonedx, or markdown")
 	outFlag = fs.String("out", opts.outPath, "Write output to file")
@@ -252,13 +252,17 @@ func applyCommonFlags(opts *runtimeOpts, apiFlag, keyFlag, failFlag, fmtFlag, ou
 
 	newURL := strings.TrimSpace(*apiFlag)
 	newKey := strings.TrimSpace(*keyFlag)
-	if newURL != opts.apiURL || newKey != opts.apiKey {
-		cli, err := factory(newURL, newKey, opts.build.Version)
+	effectiveKey := opts.apiKey
+	if newKey != "" {
+		effectiveKey = newKey
+	}
+	if newURL != opts.apiURL || effectiveKey != opts.apiKey {
+		cli, err := factory(newURL, effectiveKey, opts.build.Version)
 		if err != nil {
 			return fmt.Errorf("%w: %v", errUsage, err)
 		}
 		opts.apiURL = newURL
-		opts.apiKey = newKey
+		opts.apiKey = effectiveKey
 		opts.client = cli
 	}
 	return nil

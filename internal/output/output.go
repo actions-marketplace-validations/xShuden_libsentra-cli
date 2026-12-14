@@ -210,14 +210,18 @@ func RenderAccountProfile(w io.Writer, prof api.AccountProfile, format Format, r
 	if format == FormatJSON {
 		return WriteRawJSON(w, raw)
 	}
+	capLabel := "-"
+	if prof.DailyAnalysisCap > 0 {
+		capLabel = fmt.Sprintf("%d", prof.DailyAnalysisCap)
+	}
 	if format == FormatMarkdown {
-		_, err := fmt.Fprintf(w, "### LibSentra Account\n- **Email:** `%s`\n- **Plan:** `%s`\n- **Daily Quota:** `%d`\n- **Verified:** `%t`\n",
-			escapeMD(prof.Email), escapeMD(prof.Plan), prof.DailyQuota, prof.EmailVerified)
+		_, err := fmt.Fprintf(w, "### LibSentra Account\n- **Email:** `%s`\n- **Plan:** `%s`\n- **Daily Quota:** `%d`\n- **Daily Analysis Cap:** `%s`\n- **Verified:** `%t`\n",
+			escapeMD(prof.Email), escapeMD(prof.Plan), prof.DailyQuota, capLabel, prof.EmailVerified)
 		return err
 	}
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	fmt.Fprintf(tw, "ACCOUNT\tPLAN\tDAILY QUOTA\tVERIFIED\n")
-	fmt.Fprintf(tw, "%s\t%s\t%d\t%t\n", sanitizeTerminal(prof.Email), sanitizeTerminal(prof.Plan), prof.DailyQuota, prof.EmailVerified)
+	fmt.Fprintf(tw, "ACCOUNT\tPLAN\tDAILY QUOTA\tDAILY ANALYSIS CAP\tVERIFIED\n")
+	fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%t\n", sanitizeTerminal(prof.Email), sanitizeTerminal(prof.Plan), prof.DailyQuota, capLabel, prof.EmailVerified)
 	if err := tw.Flush(); err != nil {
 		return err
 	}

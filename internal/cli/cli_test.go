@@ -487,3 +487,46 @@ func TestManifestAliasRequiresAPIKey(t *testing.T) {
 		t.Fatalf("manifest missing key: code=%d, err=%q", code, errBuf.String())
 	}
 }
+
+func TestHelpDoesNotLeakSavedAPIKey(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("HOME", cfgHome)
+	const secret = "ls_live_do_not_leak_in_help_999"
+	t.Setenv("LIBSENTRA_API_KEY", secret)
+
+	for _, args := range [][]string{{"scan", "--help"}, {"lookup", "--help"}, {"auth", "status", "--help"}} {
+		var out, errBuf bytes.Buffer
+		_ = runWithFactory(args, BuildInfo{}, strings.NewReader(""), &out, &errBuf, testFactory("https://libsentra.com"))
+		combined := out.String() + "\n" + errBuf.String()
+		if strings.Contains(combined, secret) {
+			t.Fatalf("%v leaked API key in help output: %s", args, combined)
+		}
+	}
+}
+
+func TestAuthStatusRendersDailyAnalysisCap(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("HOME", cfgHome)
+	t.Setenv("LIBSENTRA_API_KEY", "ls_live_status_cap_check")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/me" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"account_id":"acct_1","email":"sec@example.com","plan":"paid_2","daily_quota":5000,"daily_analysis_cap":1000,"email_verified":true}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	var out, errBuf bytes.Buffer
+	code := runWithFactory([]string{"auth", "status"}, BuildInfo{}, strings.NewReader(""), &out, &errBuf, testFactory(srv.URL))
+	if code != ExitOK {
+		t.Fatalf("auth status code=%d err=%q", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "DAILY ANALYSIS CAP") || !strings.Contains(out.String(), "1000") {
+		t.Fatalf("expected DAILY ANALYSIS CAP and 1000 in output, got:\n%s", out.String())
+	}
+}

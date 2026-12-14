@@ -292,12 +292,13 @@ type Response struct {
 
 // AccountProfile models GET /api/v1/auth/me.
 type AccountProfile struct {
-	AccountID     string     `json:"account_id"`
-	Email         string     `json:"email"`
-	Plan          string     `json:"plan"`
-	DailyQuota    int        `json:"daily_quota"`
-	EmailVerified bool       `json:"email_verified"`
-	CreatedAt     *time.Time `json:"created_at,omitempty"`
+	AccountID        string     `json:"account_id"`
+	Email            string     `json:"email"`
+	Plan             string     `json:"plan"`
+	DailyQuota       int        `json:"daily_quota"`
+	DailyAnalysisCap int        `json:"daily_analysis_cap,omitempty"`
+	EmailVerified    bool       `json:"email_verified"`
+	CreatedAt        *time.Time `json:"created_at,omitempty"`
 }
 
 // ReportFinding models an individual sanitized finding in a package report.
