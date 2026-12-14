@@ -4,7 +4,7 @@
 
 # libsentra-cli
 
-Official command-line client and GitHub Action for [LibSentra](https://libsentra.com) — explainable package threat analysis across major open-source ecosystems (including **npm, PyPI, Maven, RubyGems, Go, NuGet, Cargo, Composer, and Pub**).
+Official command-line client and GitHub Action for [LibSentra](https://libsentra.com) — explainable package threat analysis across major open-source ecosystems (including **npm, PyPI, Maven, RubyGems, Go, NuGet, Cargo, Composer, Pub, and Hugging Face**).
 
 - **Zero third-party dependencies:** built exclusively with Go's standard library.
 - **Multi-manifest, CI/CD & SBOM/AIBOM auto-discovery:** scans `package-lock.json`, `requirements.txt`, `pom.xml`, `Gemfile.lock`, `go.mod`, `go.sum`, `packages.lock.json`, `*.csproj`, `Cargo.lock`, `composer.lock`, `pubspec.lock`, GitHub Actions workflows (`.github/workflows/*.yml`, `.yaml`), and CycloneDX/SPDX SBOMs (`bom.json`, `sbom.json`, `aibom.json`, `mlbom.json`, `*.cdx.json`, `*.spdx.json`).
@@ -116,7 +116,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Scan dependencies & workflows with LibSentra
-        uses: xShuden/libsentra-cli@v0.1.8
+        uses: xShuden/libsentra-cli@v0.1.9
         with:
           api-key: ${{ secrets.LIBSENTRA_API_KEY }}
           path: "."
@@ -149,7 +149,7 @@ Scan modified dependency manifests and lockfiles before committing with [pre-com
 ```yaml
 repos:
   - repo: https://github.com/xShuden/libsentra-cli
-    rev: v0.1.8
+    rev: v0.1.9
     hooks:
       - id: libsentra-scan
 ```
