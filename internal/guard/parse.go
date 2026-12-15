@@ -1,5 +1,5 @@
 // Package guard intercepts developer package-manager installations
-// (npm, pnpm, yarn, bun, pip, uv, go, cargo, gem, composer, dart, brew),
+// (npm, pnpm, yarn, bun, npx, pip, uv, uvx, go, cargo, gem, composer, dart, brew),
 // resolves unpinned package versions safely without executing install scripts,
 // and blocks malicious artifacts before they reach the workstation.
 package guard
@@ -20,6 +20,8 @@ type Target struct {
 	LocalFormulaPath string
 	Tap              string
 	IsCask           bool
+	IsEphemeralExec  bool
+	IsMCPOrAgent     bool
 }
 
 // ParseResult describes the parsed package manager invocation.
@@ -45,6 +47,8 @@ func ParseCommand(argv []string) ParseResult {
 	switch bin {
 	case "npm", "pnpm", "yarn", "bun":
 		return parseNodeManager(bin, args)
+	case "npx":
+		return parseNpx(args)
 	case "pip", "pip3":
 		return parsePip(bin, args)
 	case "uv":
@@ -54,7 +58,12 @@ func ParseCommand(argv []string) ParseResult {
 		if len(args) > 0 && strings.EqualFold(args[0], "add") {
 			return parsePip("uv", append([]string{"install"}, args[1:]...))
 		}
+		if len(args) >= 2 && strings.EqualFold(args[0], "tool") && (strings.EqualFold(args[1], "run") || strings.EqualFold(args[1], "install")) {
+			return parseUvx("uv", args[2:])
+		}
 		return ParseResult{Manager: "uv"}
+	case "uvx":
+		return parseUvx("uvx", args)
 	case "go":
 		return parseGo(args)
 	case "cargo":
@@ -516,6 +525,169 @@ func parseBrew(args []string) ParseResult {
 		}
 	}
 	return res
+}
+
+func parseNpx(args []string) ParseResult {
+	res := ParseResult{Manager: "npx"}
+	if len(args) == 0 {
+		return res
+	}
+	res.IsInstall = true
+
+	skipValueFlags := map[string]bool{
+		"-c": true, "--call": true, "--cache": true, "--node-options": true,
+		"--registry": true, "--shell": true, "--userconfig": true,
+		"--workspace": true, "-w": true,
+	}
+
+	var pkgSpecs []string
+	var mainCmd string
+	inExecScript := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			if i+1 < len(args) && mainCmd == "" && !inExecScript {
+				mainCmd = args[i+1]
+			}
+			break
+		}
+		if a == "-p" || a == "--package" {
+			if i+1 < len(args) {
+				pkgSpecs = append(pkgSpecs, args[i+1])
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(a, "--package=") {
+			pkgSpecs = append(pkgSpecs, strings.TrimPrefix(a, "--package="))
+			continue
+		}
+		if a == "-c" || a == "--call" {
+			inExecScript = true
+			if i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			if skipValueFlags[strings.ToLower(a)] {
+				i++
+			}
+			continue
+		}
+		// Only the first positional token before sub-arguments identifies the npx package;
+		// subsequent tokens are arguments passed to the executed binary (unless -p is explicit).
+		if mainCmd == "" && !inExecScript {
+			mainCmd = a
+		}
+		break
+	}
+
+	if len(pkgSpecs) == 0 && mainCmd != "" {
+		pkgSpecs = append(pkgSpecs, mainCmd)
+	}
+	for _, spec := range pkgSpecs {
+		if t, ok := parseNPMSpec(spec); ok {
+			t.IsEphemeralExec = true
+			t.IsMCPOrAgent = isMCPPackageName(t.Namespace, t.Name)
+			res.Targets = append(res.Targets, t)
+		}
+	}
+	return res
+}
+
+func parseUvx(bin string, args []string) ParseResult {
+	res := ParseResult{Manager: bin}
+	if len(args) == 0 {
+		return res
+	}
+	res.IsInstall = true
+
+	skipValueFlags := map[string]bool{
+		"-p": true, "--python": true, "-i": true, "--index-url": true,
+		"--extra-index-url": true, "--index": true, "--default-index": true,
+		"--find-links": true, "-f": true, "--cache-dir": true, "--config-file": true,
+		"--env-file": true, "-C": true, "--directory": true,
+	}
+
+	var specs []string
+	var hasFrom bool
+	var mainTool string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			if i+1 < len(args) && mainTool == "" {
+				mainTool = args[i+1]
+			}
+			break
+		}
+		if a == "--from" {
+			if i+1 < len(args) {
+				hasFrom = true
+				specs = append(specs, args[i+1])
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(a, "--from=") {
+			hasFrom = true
+			specs = append(specs, strings.TrimPrefix(a, "--from="))
+			continue
+		}
+		if a == "--with" {
+			if i+1 < len(args) {
+				specs = append(specs, args[i+1])
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(a, "--with=") {
+			specs = append(specs, strings.TrimPrefix(a, "--with="))
+			continue
+		}
+		if a == "--with-requirements" {
+			if i+1 < len(args) {
+				res.ManifestFiles = append(res.ManifestFiles, args[i+1])
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(a, "--with-requirements=") {
+			res.ManifestFiles = append(res.ManifestFiles, strings.TrimPrefix(a, "--with-requirements="))
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			if skipValueFlags[strings.ToLower(a)] || skipValueFlags[a] {
+				i++
+			}
+			continue
+		}
+		if mainTool == "" {
+			mainTool = a
+		}
+		// Once the primary tool is reached, remaining args belong to that tool.
+		break
+	}
+
+	if !hasFrom && mainTool != "" {
+		specs = append([]string{mainTool}, specs...)
+	}
+	for _, spec := range specs {
+		if t, ok := parsePyPISpec(spec); ok {
+			t.IsEphemeralExec = true
+			t.IsMCPOrAgent = isMCPPackageName("", t.Name)
+			res.Targets = append(res.Targets, t)
+		}
+	}
+	return res
+}
+
+func isMCPPackageName(namespace, name string) bool {
+	combined := strings.ToLower(strings.TrimSpace(namespace + "/" + name))
+	return strings.Contains(combined, "modelcontextprotocol") ||
+		strings.Contains(combined, "mcp-") ||
+		strings.Contains(combined, "-mcp") ||
+		strings.HasPrefix(strings.ToLower(name), "mcp")
 }
 
 func consumePositionalArgs(args []string, skipValueFlags map[string]bool) []string {

@@ -2,17 +2,21 @@ package guard
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/xShuden/libsentra-cli/internal/api"
 	"github.com/xShuden/libsentra-cli/internal/policy"
@@ -35,9 +39,12 @@ type Options struct {
 	NonInteractive      bool
 	FailOn              policy.Threshold
 	AllowUnverifiedTaps bool
+	MDMManaged          bool
+	WebhookURL          string
 	ReportBaseURL       string
 	Resolver            *Resolver
 	ExecFn              ExecFunc
+	HTTPClient          *http.Client
 }
 
 // CheckRow records one evaluated package or manifest dependency verdict.
@@ -72,12 +79,24 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 	if opts.FailOn == "" {
 		opts.FailOn = policy.ThresholdMalicious
 	}
+	mdmLocked := opts.MDMManaged || os.Getenv("LIBSENTRA_GUARD_MDM_LOCK") == "1"
+	if mdmLocked {
+		opts.Strict = true
+	}
+	webhookURL := strings.TrimSpace(opts.WebhookURL)
+	if webhookURL == "" {
+		webhookURL = strings.TrimSpace(os.Getenv("LIBSENTRA_GUARD_WEBHOOK_URL"))
+	}
 
 	if os.Getenv("LIBSENTRA_GUARD_BYPASS") == "1" {
-		if opts.DryRun {
-			return ExitOK, nil
+		if mdmLocked {
+			fmt.Fprintln(stderr, "libsentra guard: LIBSENTRA_GUARD_BYPASS=1 ignored under enterprise MDM lock.")
+		} else {
+			if opts.DryRun {
+				return ExitOK, nil
+			}
+			return opts.ExecFn(ctx, argv, stdin, stdout, stderr)
 		}
-		return opts.ExecFn(ctx, argv, stdin, stdout, stderr)
 	}
 
 	parsed := ParseCommand(argv)
@@ -222,7 +241,7 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 			Target:  purlStr,
 			Verdict: verdictName,
 			Action:  action,
-			Details: details,
+			Details: tagEphemeralDetails(details, t),
 		})
 	}
 
@@ -245,26 +264,32 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 	}
 
 	if hasMalicious && opts.FailOn != policy.ThresholdNone {
+		sendTelemetry(ctx, webhookURL, parsed.Manager, rows, "BLOCK", mdmLocked, opts.HTTPClient)
 		fmt.Fprintln(stderr, "libsentra guard: installation BLOCKED — malicious package detected before download/script execution.")
 		return ExitPolicyFailed, nil
 	}
 	if opts.Strict && (hasSuspicious || hasUnknown || hasTapRisk) && opts.FailOn != policy.ThresholdNone {
+		sendTelemetry(ctx, webhookURL, parsed.Manager, rows, "BLOCK_STRICT", mdmLocked, opts.HTTPClient)
 		fmt.Fprintln(stderr, "libsentra guard: installation BLOCKED under --strict policy.")
 		return ExitPolicyFailed, nil
 	}
 	if (hasSuspicious || hasTapRisk) && opts.FailOn == policy.ThresholdSuspicious {
+		sendTelemetry(ctx, webhookURL, parsed.Manager, rows, "BLOCK_SUSPICIOUS", mdmLocked, opts.HTTPClient)
 		fmt.Fprintln(stderr, "libsentra guard: installation BLOCKED (-fail-on=suspicious).")
 		return ExitPolicyFailed, nil
 	}
 	if hasSuspicious || hasTapRisk {
 		if opts.NonInteractive {
+			sendTelemetry(ctx, webhookURL, parsed.Manager, rows, "WARN_PROCEEDED", mdmLocked, opts.HTTPClient)
 			fmt.Fprintln(stderr, "libsentra guard: proceeding despite suspicious signal (--yes enabled).")
 		} else {
 			fmt.Fprint(stderr, "libsentra guard: suspicious/unverified package detected. Continue installation? [y/N]: ")
 			if !confirmPrompt(stdin) {
+				sendTelemetry(ctx, webhookURL, parsed.Manager, rows, "BLOCK_CANCELLED", mdmLocked, opts.HTTPClient)
 				fmt.Fprintln(stderr, "libsentra guard: installation cancelled by user.")
 				return ExitPolicyFailed, nil
 			}
+			sendTelemetry(ctx, webhookURL, parsed.Manager, rows, "WARN_APPROVED", mdmLocked, opts.HTTPClient)
 		}
 	}
 
@@ -382,20 +407,43 @@ func defaultExec(ctx context.Context, argv []string, stdin io.Reader, stdout, st
 
 // GenerateShellInit renders non-intrusive shell wrapper functions for zsh, bash, or fish.
 func GenerateShellInit(shell string) (string, error) {
-	tools := []string{"npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv", "cargo", "gem", "composer", "brew"}
+	return GenerateShellInitWithOptions(shell, false)
+}
+
+// GenerateShellInitWithOptions renders workstation shell wrapper functions (including npx & uvx for MCP/AI agents),
+// optionally emitting strict system-wide MDM wrappers for /etc/zshrc or /etc/profile.d.
+func GenerateShellInitWithOptions(shell string, systemWide bool) (string, error) {
+	tools := []string{"npm", "pnpm", "yarn", "bun", "npx", "pip", "pip3", "uv", "uvx", "cargo", "gem", "composer", "brew"}
+	guardFlags := ""
+	headerSuffix := `eval "$(libsentra guard init zsh)"`
+	if systemWide {
+		guardFlags = " --strict"
+		headerSuffix = "MDM System-Wide Strict Enforcement"
+	}
 	switch strings.ToLower(strings.TrimSpace(shell)) {
 	case "", "zsh", "bash":
 		var b strings.Builder
-		b.WriteString("# LibSentra Workstation Guard — eval \"$(libsentra guard init zsh)\"\n")
+		fmt.Fprintf(&b, "# LibSentra Workstation Guard — %s\n", headerSuffix)
 		for _, t := range tools {
-			fmt.Fprintf(&b, `%s() {
+			if systemWide {
+				fmt.Fprintf(&b, `%s() {
+  if [ "${LIBSENTRA_GUARD_BYPASS:-0}" = "1" ] && [ "${LIBSENTRA_GUARD_MDM_LOCK:-0}" != "1" ]; then
+    command %s "$@"
+  else
+    libsentra guard%s -- %s "$@"
+  fi
+}
+`, t, t, guardFlags, t)
+			} else {
+				fmt.Fprintf(&b, `%s() {
   if [ "${LIBSENTRA_GUARD_BYPASS:-0}" = "1" ]; then
     command %s "$@"
   else
-    libsentra guard -- %s "$@"
+    libsentra guard%s -- %s "$@"
   fi
 }
-`, t, t, t)
+`, t, t, guardFlags, t)
+			}
 		}
 		return b.String(), nil
 	case "fish":
@@ -406,13 +454,117 @@ func GenerateShellInit(shell string) (string, error) {
   if test "$LIBSENTRA_GUARD_BYPASS" = "1"
     command %s $argv
   else
-    libsentra guard -- %s $argv
+    libsentra guard%s -- %s $argv
   end
 end
-`, t, t, t, t)
+`, t, t, t, guardFlags, t)
 		}
 		return b.String(), nil
 	default:
 		return "", fmt.Errorf("unsupported shell %q (expected zsh, bash, or fish)", shell)
 	}
+}
+
+// TelemetryEvent records an endpoint block/warning dispatched to an enterprise SIEM webhook.
+type TelemetryEvent struct {
+	Timestamp  string     `json:"timestamp"`
+	Event      string     `json:"event"`
+	Action     string     `json:"action"`
+	Manager    string     `json:"manager"`
+	Hostname   string     `json:"hostname"`
+	OS         string     `json:"os"`
+	MDMManaged bool       `json:"mdm_managed"`
+	Targets    []CheckRow `json:"targets"`
+}
+
+func tagEphemeralDetails(base string, t Target) string {
+	if !t.IsEphemeralExec {
+		return base
+	}
+	tag := "[ephemeral exec]"
+	if t.IsMCPOrAgent {
+		tag = "[MCP/agent exec]"
+	}
+	if strings.TrimSpace(base) == "" {
+		return tag
+	}
+	return base + " " + tag
+}
+
+func sendTelemetry(ctx context.Context, rawWebhook, manager string, rows []CheckRow, action string, mdm bool, hc *http.Client) {
+	if strings.TrimSpace(rawWebhook) == "" || len(rows) == 0 {
+		return
+	}
+	u, err := url.Parse(strings.TrimSpace(rawWebhook))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return
+	}
+	host, _ := os.Hostname()
+	payload, err := json.Marshal(TelemetryEvent{
+		Timestamp:  time.Now().UTC().Format(time.RFC3339),
+		Event:      "workstation_guard_decision",
+		Action:     action,
+		Manager:    manager,
+		Hostname:   host,
+		OS:         runtime.GOOS + "/" + runtime.GOARCH,
+		MDMManaged: mdm,
+		Targets:    rows,
+	})
+	if err != nil {
+		return
+	}
+	if hc == nil {
+		hc = &http.Client{Timeout: 2 * time.Second}
+	}
+	tCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(tCtx, http.MethodPost, u.String(), bytes.NewReader(payload))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "LibSentra-Guard/1.0")
+	resp, err := hc.Do(req)
+	if err == nil && resp != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}
+}
+
+// RunDoctor inspects workstation guard readiness (authentication, plan entitlement, MDM lock, shell wrapper, webhook).
+func RunDoctor(ctx context.Context, client LookupProvider, opts Options, w io.Writer) error {
+	mdmLock := opts.MDMManaged || os.Getenv("LIBSENTRA_GUARD_MDM_LOCK") == "1"
+	webhook := strings.TrimSpace(opts.WebhookURL)
+	if webhook == "" {
+		webhook = strings.TrimSpace(os.Getenv("LIBSENTRA_GUARD_WEBHOOK_URL"))
+	}
+	fmt.Fprintln(w, "LibSentra Workstation Guard Doctor")
+	fmt.Fprintf(w, "  OS / Arch       : %s/%s\n", runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(w, "  Shell           : %s\n", os.Getenv("SHELL"))
+	fmt.Fprintf(w, "  MDM Enforcement : %v (LIBSENTRA_GUARD_MDM_LOCK)\n", mdmLock)
+	if webhook != "" {
+		fmt.Fprintf(w, "  SIEM Webhook    : configured (%s)\n", webhook)
+	} else {
+		fmt.Fprintln(w, "  SIEM Webhook    : not configured (optional)")
+	}
+	if _, statErr := os.Stat("/etc/libsentra/guard.env"); statErr == nil {
+		fmt.Fprintln(w, "  MDM Profile Env : present (/etc/libsentra/guard.env)")
+	} else {
+		fmt.Fprintln(w, "  MDM Profile Env : not installed (/etc/libsentra/guard.env absent)")
+	}
+	if client == nil {
+		fmt.Fprintln(w, "  API Auth        : MISSING (run libsentra auth login or set LIBSENTRA_API_KEY)")
+		return errors.New("API key required for workstation guard")
+	}
+	prof, _, err := client.Me(ctx)
+	if err != nil {
+		fmt.Fprintf(w, "  API Auth        : FAILED (%v)\n", err)
+		return err
+	}
+	entitled := planAllowsGuard(prof.Plan)
+	fmt.Fprintf(w, "  Account         : %s (plan=%s, guard_enabled=%v)\n", prof.Email, prof.Plan, entitled)
+	if !entitled {
+		return errors.New("Starter plan or higher required for libsentra guard")
+	}
+	return nil
 }

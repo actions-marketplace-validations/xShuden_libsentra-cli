@@ -997,8 +997,9 @@ Commands:
   diff <from-purl> <to-purl>        Compare findings between two package versions
   upload <ecosystem> <archive>      Analyze a private package archive
   watchlist <list|add|delete|alerts> Manage package release watchlists
-  guard [--] <cmd> [args...]        Pre-install malware gate for npm, pip, go, cargo, gem, composer, dart, brew
-  guard init [zsh|bash|fish]        Print workstation shell wrapper functions
+  guard [--] <cmd> [args...]        Pre-install malware gate for npm, npx, pip, uv, uvx, go, cargo, gem, composer, dart, brew
+  guard init [zsh|bash|fish]        Print workstation shell wrapper functions (--system for MDM)
+  guard doctor                      Check guard API entitlement, MDM lock, and shell hooks
   auth <login|status|logout>        Authenticate and verify API quota/plan
   version                           Print version information
 

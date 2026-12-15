@@ -177,6 +177,48 @@ func TestParseCommand(t *testing.T) {
 			wantName:  "backdoor",
 			wantLocal: "./backdoor.rb",
 		},
+		{
+			name:     "npx mcp server with positional arg",
+			argv:     []string{"npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp/workspace"},
+			wantMgr:  "npx",
+			wantInst: true,
+			wantEco:  "npm",
+			wantName: "server-filesystem",
+		},
+		{
+			name:     "npx -p pinned package",
+			argv:     []string{"npx", "-p", "evil-mcp@1.0.0", "run-mcp"},
+			wantMgr:  "npx",
+			wantInst: true,
+			wantEco:  "npm",
+			wantName: "evil-mcp",
+			wantVer:  "1.0.0",
+		},
+		{
+			name:     "uvx mcp server",
+			argv:     []string{"uvx", "mcp-server-fetch", "--port", "9000"},
+			wantMgr:  "uvx",
+			wantInst: true,
+			wantEco:  "pypi",
+			wantName: "mcp-server-fetch",
+		},
+		{
+			name:     "uvx --from pinned with extra",
+			argv:     []string{"uvx", "--from", "fastmcp==0.4.1", "--with", "httpx==0.27.0", "fastmcp"},
+			wantMgr:  "uvx",
+			wantInst: true,
+			wantEco:  "pypi",
+			wantName: "fastmcp",
+			wantVer:  "0.4.1",
+		},
+		{
+			name:     "uv tool run",
+			argv:     []string{"uv", "tool", "run", "mcp-server-git", "--help"},
+			wantMgr:  "uv",
+			wantInst: true,
+			wantEco:  "pypi",
+			wantName: "mcp-server-git",
+		},
 	}
 
 	for _, tc := range cases {
@@ -329,9 +371,52 @@ func TestResolverAndGuardExecution(t *testing.T) {
 	t.Run("shell init renders zsh, bash, fish", func(t *testing.T) {
 		for _, sh := range []string{"zsh", "bash", "fish"} {
 			out, err := GenerateShellInit(sh)
-			if err != nil || !strings.Contains(out, "libsentra guard") || !strings.Contains(out, "brew") {
+			if err != nil || !strings.Contains(out, "libsentra guard") || !strings.Contains(out, "brew") || !strings.Contains(out, "npx") || !strings.Contains(out, "uvx") {
 				t.Fatalf("shell init %s failed: err=%v out=%q", sh, err, out)
 			}
+		}
+		sysOut, err := GenerateShellInitWithOptions("zsh", true)
+		if err != nil || !strings.Contains(sysOut, "libsentra guard --strict") || !strings.Contains(sysOut, "LIBSENTRA_GUARD_MDM_LOCK") {
+			t.Fatalf("system shell init failed: err=%v out=%q", err, sysOut)
+		}
+	})
+
+	t.Run("npx MCP malicious block emits webhook telemetry and ignores bypass under MDM lock", func(t *testing.T) {
+		var webhookBody bytes.Buffer
+		whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(&webhookBody, r.Body)
+			w.WriteHeader(http.StatusAccepted)
+		}))
+		defer whSrv.Close()
+
+		t.Setenv("LIBSENTRA_GUARD_BYPASS", "1")
+		called := false
+		var stderr bytes.Buffer
+		code, err := Run(context.Background(), []string{"npx", "-y", "evil-pkg@9.9.9"}, prov, Options{
+			MDMManaged: true,
+			WebhookURL: whSrv.URL,
+			HTTPClient: whSrv.Client(),
+			Resolver:   res,
+			ExecFn: func(_ context.Context, _ []string, _ io.Reader, _, _ io.Writer) (int, error) {
+				called = true
+				return 0, nil
+			},
+		}, strings.NewReader(""), io.Discard, &stderr)
+		if err != nil || code != ExitPolicyFailed || called {
+			t.Fatalf("expected MDM-locked npx block without exec: code=%d err=%v called=%v stderr=%s", code, err, called, stderr.String())
+		}
+		if !strings.Contains(webhookBody.String(), `"action":"BLOCK"`) || !strings.Contains(webhookBody.String(), `"mdm_managed":true`) {
+			t.Fatalf("unexpected SIEM telemetry payload: %s", webhookBody.String())
+		}
+	})
+
+	t.Run("guard doctor checks account and MDM state", func(t *testing.T) {
+		var out bytes.Buffer
+		if err := RunDoctor(context.Background(), prov, Options{MDMManaged: true, WebhookURL: "https://siem.example.com/hook"}, &out); err != nil {
+			t.Fatalf("RunDoctor failed: %v\n%s", err, out.String())
+		}
+		if !strings.Contains(out.String(), "guard_enabled=true") || !strings.Contains(out.String(), "MDM Enforcement : true") {
+			t.Fatalf("unexpected doctor output: %s", out.String())
 		}
 	})
 
