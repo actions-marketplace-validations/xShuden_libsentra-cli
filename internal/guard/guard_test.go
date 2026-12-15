@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,12 +18,21 @@ import (
 )
 
 type stubProvider struct {
+	plan     string
 	results  map[string]api.LookupResult
 	manifest api.BatchScanResult
 	lookups  int
 }
 
-func (s *stubProvider) Lookup(_ context.Context, purl string) (api.LookupResult, api.Response, error) {
+func (s *stubProvider) Me(_ context.Context) (api.AccountProfile, api.Response, error) {
+	p := s.plan
+	if p == "" {
+		p = "paid_1"
+	}
+	return api.AccountProfile{AccountID: "acct-guard", Email: "dev@example.com", Plan: p, DailyQuota: 1000}, api.Response{StatusCode: 200}, nil
+}
+
+func (s *stubProvider) LookupWithFeature(_ context.Context, purl, _ string) (api.LookupResult, api.Response, error) {
 	s.lookups++
 	if res, ok := s.results[purl]; ok {
 		return res, api.Response{StatusCode: 200}, nil
@@ -322,6 +332,22 @@ func TestResolverAndGuardExecution(t *testing.T) {
 			if err != nil || !strings.Contains(out, "libsentra guard") || !strings.Contains(out, "brew") {
 				t.Fatalf("shell init %s failed: err=%v out=%q", sh, err, out)
 			}
+		}
+	})
+
+	t.Run("free tier account rejected with 403 without running package manager", func(t *testing.T) {
+		freeProv := &stubProvider{plan: "free"}
+		called := false
+		_, err := Run(context.Background(), []string{"brew", "install", "jq"}, freeProv, Options{
+			Resolver: res,
+			ExecFn: func(_ context.Context, _ []string, _ io.Reader, _, _ io.Writer) (int, error) {
+				called = true
+				return 0, nil
+			},
+		}, strings.NewReader(""), io.Discard, io.Discard)
+		var apiErr *api.APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != 403 || called {
+			t.Fatalf("expected 403 APIError for free plan without exec, got err=%v called=%v", err, called)
 		}
 	})
 }

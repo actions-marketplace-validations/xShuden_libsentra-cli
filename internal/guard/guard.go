@@ -20,7 +20,8 @@ import (
 
 // LookupProvider abstracts the LibSentra API operations required by guard.
 type LookupProvider interface {
-	Lookup(ctx context.Context, purl string) (api.LookupResult, api.Response, error)
+	Me(ctx context.Context) (api.AccountProfile, api.Response, error)
+	LookupWithFeature(ctx context.Context, purl, feature string) (api.LookupResult, api.Response, error)
 	ScanManifest(ctx context.Context, filename string, format string, body []byte) (api.Response, error)
 }
 
@@ -87,6 +88,20 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 		return opts.ExecFn(ctx, argv, stdin, stdout, stderr)
 	}
 
+	if client == nil {
+		return ExitError, errors.New("LibSentra API client required for libsentra guard (Starter plan or higher)")
+	}
+	prof, _, mErr := client.Me(ctx)
+	if mErr != nil {
+		return ExitError, mErr
+	}
+	if !planAllowsGuard(prof.Plan) {
+		return ExitError, &api.APIError{
+			StatusCode: 403,
+			Message:    "Workstation install guard requires Starter plan or higher (upgrade at https://libsentra.com/account)",
+		}
+	}
+
 	var (
 		rows          []CheckRow
 		hasMalicious  bool
@@ -147,7 +162,7 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 			continue
 		}
 
-		res, _, lErr := client.Lookup(ctx, purlStr)
+		res, _, lErr := client.LookupWithFeature(ctx, purlStr, "guard")
 		if lErr != nil {
 			var apiErr *api.APIError
 			if errors.As(lErr, &apiErr) && apiErr.IsAuthOrQuota() {
@@ -257,6 +272,15 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 		return ExitOK, nil
 	}
 	return opts.ExecFn(ctx, argv, stdin, stdout, stderr)
+}
+
+func planAllowsGuard(plan string) bool {
+	switch strings.ToLower(strings.TrimSpace(plan)) {
+	case "paid_1", "paid_2", "paid_3", "starter", "pro", "enterprise":
+		return true
+	default:
+		return false
+	}
 }
 
 func inspectManifestFile(ctx context.Context, client LookupProvider, path string, opts Options) ([]CheckRow, bool, bool, bool, error) {
