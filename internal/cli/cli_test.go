@@ -584,3 +584,70 @@ func TestCLIExportSTIXLookupAndMultiManifestMerge(t *testing.T) {
 		t.Fatalf("expected deduplicated merged STIX bundle output, got:\n%s", sOut.String())
 	}
 }
+
+func TestIgnoreRepoConfigAndAPIHostAllowlist(t *testing.T) {
+	work := t.TempDir()
+	t.Chdir(work)
+	if err := os.WriteFile("package-lock.json", []byte(`{"name":"demo","lockfileVersion":3}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgRaw, _ := json.Marshal(projectConfig{IgnorePURLs: []string{"pkg:npm/evil@1.0.0"}})
+	if err := os.WriteFile(".libsentra.json", cfgRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"filename":"package-lock.json","summary":{"total_dependencies":1,"analyzed":1,"malicious":1,"highest_verdict":"MALICIOUS","overall_policy":"BLOCK"},"dependencies":[{"purl":"pkg:npm/evil@1.0.0","ecosystem":"npm","status":"analyzed","verdict":"MALICIOUS","policy_decision":"BLOCK"}]}`))
+	}))
+	defer srv.Close()
+
+	// Default mode uses .libsentra.json but emits a clear stderr warning when exclusions/ignores are active.
+	var out, errBuf bytes.Buffer
+	code := runWithFactory([]string{"--key", "ls_live_test", "scan", "."}, BuildInfo{Version: "0.1.10"}, strings.NewReader(""), &out, &errBuf, testFactory(srv.URL))
+	if code != ExitOK || !strings.Contains(errBuf.String(), "pass --ignore-repo-config") {
+		t.Fatalf("expected ExitOK with repo-config warning, got code=%d stderr=%q", code, errBuf.String())
+	}
+
+	// --ignore-repo-config prevents repo .libsentra.json from bypassing the policy gate.
+	out.Reset()
+	errBuf.Reset()
+	code = runWithFactory([]string{"--ignore-repo-config", "--key", "ls_live_test", "scan", "."}, BuildInfo{Version: "0.1.10"}, strings.NewReader(""), &out, &errBuf, testFactory(srv.URL))
+	if code != ExitPolicyFailed {
+		t.Fatalf("--ignore-repo-config code = %d, want ExitPolicyFailed (%d) stderr=%q", code, ExitPolicyFailed, errBuf.String())
+	}
+
+	// LIBSENTRA_ALLOWED_API_HOSTS blocks non-allowlisted origins; non-default origin warns cleanly.
+	t.Setenv("LIBSENTRA_ALLOWED_API_HOSTS", "libsentra.com")
+	out.Reset()
+	errBuf.Reset()
+	code = runWithFactory([]string{"--api", "https://evil.example", "--key", "ls_live_test", "scan", "."}, BuildInfo{Version: "0.1.10"}, strings.NewReader(""), &out, &errBuf, testFactory(srv.URL))
+	if code != ExitUsage || !strings.Contains(errBuf.String(), "LIBSENTRA_ALLOWED_API_HOSTS") {
+		t.Fatalf("expected ExitUsage for disallowed API host, got code=%d stderr=%q", code, errBuf.String())
+	}
+	t.Setenv("LIBSENTRA_ALLOWED_API_HOSTS", "")
+	out.Reset()
+	errBuf.Reset()
+	_ = runWithFactory([]string{"--api", "https://staging.example.com", "--key", "ls_live_test", "scan", "."}, BuildInfo{Version: "0.1.10"}, strings.NewReader(""), &out, &errBuf, testFactory(srv.URL))
+	if !strings.Contains(errBuf.String(), "non-default API host") {
+		t.Fatalf("expected non-default API host warning on stderr, got %q", errBuf.String())
+	}
+
+	// Subcommand --api must also enforce LIBSENTRA_ALLOWED_API_HOSTS (LIBS-SEC-106).
+	t.Setenv("LIBSENTRA_ALLOWED_API_HOSTS", "libsentra.com")
+	out.Reset()
+	errBuf.Reset()
+	code = runWithFactory([]string{"--key", "ls_live_test", "scan", "--api", "https://evil.example", "."}, BuildInfo{Version: "0.1.10"}, strings.NewReader(""), &out, &errBuf, testFactory(srv.URL))
+	if code != ExitUsage || !strings.Contains(errBuf.String(), "LIBSENTRA_ALLOWED_API_HOSTS") {
+		t.Fatalf("subcommand --api bypass: code=%d stderr=%q", code, errBuf.String())
+	}
+
+	// guard init zsh prints shell wrapper functions cleanly.
+	t.Setenv("LIBSENTRA_ALLOWED_API_HOSTS", "")
+	out.Reset()
+	errBuf.Reset()
+	code = runWithFactory([]string{"guard", "init", "zsh"}, BuildInfo{Version: "0.1.10"}, strings.NewReader(""), &out, &errBuf, testFactory(srv.URL))
+	if code != ExitOK || !strings.Contains(out.String(), "libsentra guard -- npm") || !strings.Contains(out.String(), "brew()") {
+		t.Fatalf("guard init zsh failed: code=%d out=%q stderr=%q", code, out.String(), errBuf.String())
+	}
+}

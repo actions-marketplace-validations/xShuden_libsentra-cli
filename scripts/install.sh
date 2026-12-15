@@ -4,7 +4,7 @@ set -eu
 REPO="xShuden/libsentra-cli"
 INSTALL_DIR="${LIBSENTRA_INSTALL_DIR:-/usr/local/bin}"
 VERSION="${LIBSENTRA_VERSION:-latest}"
-REQUIRE_SIG="${LIBSENTRA_REQUIRE_SIGNATURE:-0}"
+REQUIRE_SIG="${LIBSENTRA_REQUIRE_SIGNATURE:-1}"
 COSIGN_IDENTITY_RE='^https://github\.com/xShuden/libsentra-cli/\.github/workflows/release\.yml@refs/tags/v'
 COSIGN_ISSUER='https://token.actions.githubusercontent.com'
 
@@ -50,11 +50,11 @@ if curl -fsSL "${BASE_URL}/checksums.txt.sigstore.json" -o "${SIG_BUNDLE}" 2>/de
       --certificate-oidc-issuer "${COSIGN_ISSUER}" \
       "${TMP_DIR}/checksums.txt" >/dev/null
   elif [ "${REQUIRE_SIG}" = "1" ]; then
-    echo "error: LIBSENTRA_REQUIRE_SIGNATURE=1 requires cosign to verify ${ARCHIVE}" >&2
+    echo "error: Cosign signature verification is enabled by default; install cosign or set LIBSENTRA_REQUIRE_SIGNATURE=0 to skip" >&2
     exit 1
   fi
 elif [ "${REQUIRE_SIG}" = "1" ]; then
-  echo "error: Cosign signature bundle missing for ${VERSION} (checksums.txt.sigstore.json)" >&2
+  echo "error: Cosign signature bundle missing for ${VERSION} (checksums.txt.sigstore.json); set LIBSENTRA_REQUIRE_SIGNATURE=0 to override" >&2
   exit 1
 fi
 

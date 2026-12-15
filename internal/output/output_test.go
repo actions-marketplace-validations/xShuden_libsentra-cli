@@ -234,3 +234,21 @@ func TestRenderBatchWorkflowFindings(t *testing.T) {
 		t.Fatalf("unexpected workflow markdown output:\n%s", md.String())
 	}
 }
+
+func TestMarkdownAutolinkEscapeAndSingleDocSARIFValidation(t *testing.T) {
+	escaped := escapeMD("*bold* _italic_ https://phish.example hTTpS://mixed.example www.evil.example WWW.mixed.example")
+	if strings.Contains(escaped, "https://") || strings.Contains(escaped, "hTTpS://") || strings.Contains(escaped, "www.evil") || strings.Contains(escaped, "WWW.mixed") {
+		t.Fatalf("escapeMD must neutralize autolinks case-insensitively, got %q", escaped)
+	}
+	if !strings.Contains(escaped, `\*bold\*`) || !strings.Contains(escaped, `\_italic\_`) {
+		t.Fatalf("escapeMD must escape emphasis markers, got %q", escaped)
+	}
+
+	if _, err := MergeSARIF([][]byte{[]byte(`{"hello":"not-sarif"}`)}); err == nil {
+		t.Fatal("MergeSARIF must reject single-doc JSON without valid SARIF version and runs")
+	}
+	validSingle := []byte(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"LibSentra"}},"results":[]}]}`)
+	if _, err := MergeSARIF([][]byte{validSingle}); err != nil {
+		t.Fatalf("MergeSARIF failed on valid single SARIF doc: %v", err)
+	}
+}

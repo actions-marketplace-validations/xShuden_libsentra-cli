@@ -196,6 +196,10 @@ func isPrivateOrRestrictedIP(ip net.IP) bool {
 	}
 	if v4 := ip.To4(); v4 != nil {
 		ip = v4
+		// Block RFC 6598 CGNAT (100.64.0.0/10), including cloud metadata overlays like 100.100.100.200.
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return true
+		}
 	}
 	return ip.IsLoopback() ||
 		ip.IsPrivate() ||
@@ -466,8 +470,17 @@ func (c *Client) Me(ctx context.Context) (AccountProfile, Response, error) {
 
 // Lookup calls GET /api/v1/lookup?purl=...
 func (c *Client) Lookup(ctx context.Context, purl string) (LookupResult, Response, error) {
+	return c.LookupWithFeature(ctx, purl, "")
+}
+
+// LookupWithFeature calls GET /api/v1/lookup?purl=... and tags X-LibSentra-Feature when feature is non-empty.
+func (c *Client) LookupWithFeature(ctx context.Context, purl, feature string) (LookupResult, Response, error) {
 	path := "/api/v1/lookup?purl=" + url.QueryEscape(strings.TrimSpace(purl))
-	resp, err := c.do(ctx, http.MethodGet, path, "", nil)
+	var headers map[string]string
+	if f := strings.TrimSpace(feature); f != "" {
+		headers = map[string]string{"X-LibSentra-Feature": f}
+	}
+	resp, err := c.doWithHeaders(ctx, http.MethodGet, path, "", headers, nil)
 	if err != nil {
 		return LookupResult{}, Response{}, err
 	}
@@ -602,6 +615,10 @@ func (c *Client) WatchlistAlerts(ctx context.Context) (Response, error) {
 }
 
 func (c *Client) do(ctx context.Context, method, path, contentType string, body io.ReadSeeker) (Response, error) {
+	return c.doWithHeaders(ctx, method, path, contentType, nil, body)
+}
+
+func (c *Client) doWithHeaders(ctx context.Context, method, path, contentType string, extraHeaders map[string]string, body io.ReadSeeker) (Response, error) {
 	target := c.baseURL + path
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
@@ -626,6 +643,11 @@ func (c *Client) do(ctx context.Context, method, path, contentType string, body 
 		req.Header.Set("User-Agent", c.userAgent)
 		if c.apiKey != "" {
 			req.Header.Set("Authorization", "Bearer "+c.apiKey)
+		}
+		for k, v := range extraHeaders {
+			if k != "" && v != "" {
+				req.Header.Set(k, v)
+			}
 		}
 
 		resp, err := c.httpClient.Do(req)

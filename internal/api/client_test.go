@@ -30,6 +30,8 @@ func TestValidateBaseURL(t *testing.T) {
 		"not-a-url",
 		"https://192.168.1.10",
 		"https://169.254.169.254",
+		"https://100.64.0.1",
+		"https://100.100.100.200",
 		"https://10.0.0.5",
 		"https://[::1]",
 		"https://metadata.internal",

@@ -88,6 +88,29 @@ libsentra upload npm ./dist/internal-pkg-1.0.0.tgz --name internal-pkg --version
 libsentra watchlist list
 libsentra watchlist add npm express https://hooks.example.com/libsentra
 libsentra watchlist alerts
+
+# Protect workstation installs before packages download or run install scripts
+libsentra guard npm install lodash
+libsentra guard pip install requests
+libsentra guard brew install jq
+eval "$(libsentra guard init zsh)"   # wraps npm, pnpm, yarn, bun, pip, uv, cargo, gem, composer, brew
+```
+
+---
+
+## Workstation Install Guard (`libsentra guard`)
+
+> Requires a **Starter plan (`paid_1`) or higher**. Enterprise deployments needing centralized JFrog Artifactory / Sonatype Nexus blocking should combine this with the **LibSentra Universal Registry Proxy Firewall** (Enterprise plan).
+
+Vet packages on developer laptops and CI runners **before** `npm`, `pnpm`, `yarn`, `bun`, `pip`, `pip3`, `uv`, `go`, `cargo`, `gem`, `composer`, `dart`, or `brew` downloads archives or triggers `postinstall` / `setup.py` / formula scripts:
+
+```sh
+# Automatic shell protection (add to ~/.zshrc or ~/.bashrc)
+eval "$(libsentra guard init zsh)"
+
+# Strict corporate / MDM mode: block suspicious, unanalyzed, and unofficial Homebrew taps automatically
+libsentra guard --strict -- npm install some-package
+libsentra guard --strict -- brew install custom/tap/tool
 ```
 
 ---
@@ -116,7 +139,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Scan dependencies & workflows with LibSentra
-        uses: xShuden/libsentra-cli@v0.1.9
+        uses: xShuden/libsentra-cli@v0.1.10
         with:
           api-key: ${{ secrets.LIBSENTRA_API_KEY }}
           path: "."
@@ -126,6 +149,8 @@ jobs:
 ```
 
 Setting `comment-pr: "true"` posts or updates a single sticky summary comment on every pull request, and `upload-sarif: "true"` automatically publishes SARIF 2.1.0 findings to the repository **Security** tab.
+
+> **Fork-PR Security Note:** Never check out untrusted pull request head code inside a `pull_request_target` workflow with write tokens (`pull-requests: write` / `GH_TOKEN`). For strict policy gates on untrusted PRs, pass `ignore-repo-config: "true"` so repository-controlled `.libsentra.json` files cannot exclude manifests or ignore blocked PURLs.
 
 ---
 
