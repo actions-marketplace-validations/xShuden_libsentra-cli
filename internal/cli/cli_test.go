@@ -632,4 +632,22 @@ func TestIgnoreRepoConfigAndAPIHostAllowlist(t *testing.T) {
 	if !strings.Contains(errBuf.String(), "non-default API host") {
 		t.Fatalf("expected non-default API host warning on stderr, got %q", errBuf.String())
 	}
+
+	// Subcommand --api must also enforce LIBSENTRA_ALLOWED_API_HOSTS (LIBS-SEC-106).
+	t.Setenv("LIBSENTRA_ALLOWED_API_HOSTS", "libsentra.com")
+	out.Reset()
+	errBuf.Reset()
+	code = runWithFactory([]string{"--key", "ls_live_test", "scan", "--api", "https://evil.example", "."}, BuildInfo{Version: "0.1.10"}, strings.NewReader(""), &out, &errBuf, testFactory(srv.URL))
+	if code != ExitUsage || !strings.Contains(errBuf.String(), "LIBSENTRA_ALLOWED_API_HOSTS") {
+		t.Fatalf("subcommand --api bypass: code=%d stderr=%q", code, errBuf.String())
+	}
+
+	// guard init zsh prints shell wrapper functions cleanly.
+	t.Setenv("LIBSENTRA_ALLOWED_API_HOSTS", "")
+	out.Reset()
+	errBuf.Reset()
+	code = runWithFactory([]string{"guard", "init", "zsh"}, BuildInfo{Version: "0.1.10"}, strings.NewReader(""), &out, &errBuf, testFactory(srv.URL))
+	if code != ExitOK || !strings.Contains(out.String(), "libsentra guard -- npm") || !strings.Contains(out.String(), "brew()") {
+		t.Fatalf("guard init zsh failed: code=%d out=%q stderr=%q", code, out.String(), errBuf.String())
+	}
 }

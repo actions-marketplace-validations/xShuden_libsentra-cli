@@ -672,6 +672,11 @@ func sanitizeTerminal(s string) string {
 	return strings.TrimSpace(r)
 }
 
+var (
+	reMDHTTPScheme = regexp.MustCompile(`(?i)\b(https?)://`)
+	reMDWWW        = regexp.MustCompile(`(?i)\b(www)\.`)
+)
+
 func escapeMD(s string) string {
 	r := stripANSIAndControls(s)
 	r = strings.ReplaceAll(r, "\\", "\\\\")
@@ -685,12 +690,9 @@ func escapeMD(s string) string {
 	r = strings.ReplaceAll(r, "_", "\\_")
 	r = strings.ReplaceAll(r, "~", "\\~")
 	r = strings.ReplaceAll(r, "#", "\\#")
-	// Break GFM autolink detection without altering visible semantics.
-	r = strings.ReplaceAll(r, "https://", "https\\://")
-	r = strings.ReplaceAll(r, "http://", "http\\://")
-	r = strings.ReplaceAll(r, "HTTPS://", "HTTPS\\://")
-	r = strings.ReplaceAll(r, "HTTP://", "HTTP\\://")
-	r = strings.ReplaceAll(r, "www.", "www\\.")
+	// Break autolink detection case-insensitively across GFM and linkify Markdown renderers.
+	r = reMDHTTPScheme.ReplaceAllString(r, `${1}\://`)
+	r = reMDWWW.ReplaceAllString(r, `${1}\.`)
 	r = strings.ReplaceAll(r, "\t", "    ")
 	r = strings.ReplaceAll(r, "\n", " ")
 	return strings.TrimSpace(r)

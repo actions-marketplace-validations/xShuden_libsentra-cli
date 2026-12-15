@@ -208,6 +208,13 @@ func runWithFactory(argv []string, build BuildInfo, stdin io.Reader, stdout, std
 		fmt.Fprintf(stderr, "policy gate failed (-fail-on=%s)\n", opts.failOn)
 		return ExitPolicyFailed
 	}
+	var exitCodeErr cmdExitError
+	if errors.As(err, &exitCodeErr) {
+		if exitCodeErr.err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", exitCodeErr.err)
+		}
+		return exitCodeErr.code
+	}
 	var apiErr *api.APIError
 	if errors.As(err, &apiErr) {
 		fmt.Fprintf(stderr, "error: %v\n", apiErr)
@@ -240,6 +247,8 @@ func dispatch(ctx context.Context, opts *runtimeOpts, sub string, args []string,
 		return runUpload(ctx, opts, args, factory)
 	case "watchlist":
 		return runWatchlist(ctx, opts, args, factory)
+	case "guard":
+		return runGuard(ctx, opts, args, factory)
 	default:
 		printUsage(opts.stderr)
 		return errUsage
@@ -275,6 +284,9 @@ func applyCommonFlags(opts *runtimeOpts, apiFlag, keyFlag, failFlag, fmtFlag, ou
 		effectiveKey = newKey
 	}
 	if newURL != opts.apiURL || effectiveKey != opts.apiKey {
+		if err := checkAllowedAPIOrigin(newURL, effectiveKey, os.Getenv("LIBSENTRA_ALLOWED_API_HOSTS"), opts.stderr); err != nil {
+			return fmt.Errorf("%w: %v", errUsage, err)
+		}
 		cli, err := factory(newURL, effectiveKey, opts.build.Version)
 		if err != nil {
 			return fmt.Errorf("%w: %v", errUsage, err)
@@ -985,6 +997,8 @@ Commands:
   diff <from-purl> <to-purl>        Compare findings between two package versions
   upload <ecosystem> <archive>      Analyze a private package archive
   watchlist <list|add|delete|alerts> Manage package release watchlists
+  guard [--] <cmd> [args...]        Pre-install malware gate for npm, pip, go, cargo, gem, composer, dart, brew
+  guard init [zsh|bash|fish]        Print workstation shell wrapper functions
   auth <login|status|logout>        Authenticate and verify API quota/plan
   version                           Print version information
 

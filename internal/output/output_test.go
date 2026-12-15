@@ -236,9 +236,9 @@ func TestRenderBatchWorkflowFindings(t *testing.T) {
 }
 
 func TestMarkdownAutolinkEscapeAndSingleDocSARIFValidation(t *testing.T) {
-	escaped := escapeMD("*bold* _italic_ https://phish.example www.evil.example")
-	if strings.Contains(escaped, "https://") || strings.Contains(escaped, "www.evil") {
-		t.Fatalf("escapeMD must neutralize autolinks, got %q", escaped)
+	escaped := escapeMD("*bold* _italic_ https://phish.example hTTpS://mixed.example www.evil.example WWW.mixed.example")
+	if strings.Contains(escaped, "https://") || strings.Contains(escaped, "hTTpS://") || strings.Contains(escaped, "www.evil") || strings.Contains(escaped, "WWW.mixed") {
+		t.Fatalf("escapeMD must neutralize autolinks case-insensitively, got %q", escaped)
 	}
 	if !strings.Contains(escaped, `\*bold\*`) || !strings.Contains(escaped, `\_italic\_`) {
 		t.Fatalf("escapeMD must escape emphasis markers, got %q", escaped)

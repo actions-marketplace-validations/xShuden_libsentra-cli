@@ -88,6 +88,27 @@ libsentra upload npm ./dist/internal-pkg-1.0.0.tgz --name internal-pkg --version
 libsentra watchlist list
 libsentra watchlist add npm express https://hooks.example.com/libsentra
 libsentra watchlist alerts
+
+# Protect workstation installs before packages download or run install scripts
+libsentra guard npm install lodash
+libsentra guard pip install requests
+libsentra guard brew install jq
+eval "$(libsentra guard init zsh)"   # wraps npm, pnpm, yarn, bun, pip, uv, cargo, gem, composer, brew
+```
+
+---
+
+## Workstation Install Guard (`libsentra guard`)
+
+Vet packages on developer laptops and CI runners **before** `npm`, `pnpm`, `yarn`, `bun`, `pip`, `pip3`, `uv`, `go`, `cargo`, `gem`, `composer`, `dart`, or `brew` downloads archives or triggers `postinstall` / `setup.py` / formula scripts:
+
+```sh
+# Automatic shell protection (add to ~/.zshrc or ~/.bashrc)
+eval "$(libsentra guard init zsh)"
+
+# Strict corporate / MDM mode: block suspicious, unanalyzed, and unofficial Homebrew taps automatically
+libsentra guard --strict -- npm install some-package
+libsentra guard --strict -- brew install custom/tap/tool
 ```
 
 ---

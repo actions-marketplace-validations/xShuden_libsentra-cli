@@ -1,0 +1,82 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/xShuden/libsentra-cli/internal/guard"
+)
+
+type cmdExitError struct {
+	code int
+	err  error
+}
+
+func (e cmdExitError) Error() string {
+	if e.err != nil {
+		return e.err.Error()
+	}
+	return fmt.Sprintf("command exited with status %d", e.code)
+}
+
+func (e cmdExitError) Unwrap() error {
+	return e.err
+}
+
+func runGuard(ctx context.Context, opts *runtimeOpts, args []string, factory clientFactory) error {
+	if len(args) > 0 && strings.EqualFold(strings.TrimSpace(args[0]), "init") {
+		shell := "zsh"
+		if len(args) > 1 {
+			shell = args[1]
+		}
+		script, err := guard.GenerateShellInit(shell)
+		if err != nil {
+			return fmt.Errorf("%w: %v", errUsage, err)
+		}
+		_, err = io.WriteString(opts.stdout, script)
+		return err
+	}
+
+	fs := flag.NewFlagSet("guard", flag.ContinueOnError)
+	fs.SetOutput(opts.stderr)
+	flagStrict := fs.Bool("strict", false, "Block suspicious, unanalyzed, and unofficial Homebrew tap packages without prompting")
+	flagDryRun := fs.Bool("dry-run", false, "Inspect targets and evaluate policy without executing the package manager")
+	flagYes := fs.Bool("yes", false, "Non-interactive mode: proceed without prompting on warnable findings")
+	flagAllowTaps := fs.Bool("allow-unverified-taps", false, "Allow third-party Homebrew taps unless malicious indicators are present")
+	apiFlag, keyFlag, failFlag, fmtFlag, outFlag := attachCommonFlags(fs, opts)
+
+	if err := fs.Parse(args); err != nil {
+		return errUsage
+	}
+	cmdArgs := fs.Args()
+	if len(cmdArgs) == 0 {
+		fmt.Fprintln(opts.stderr, "usage: libsentra guard [--strict] [--dry-run] [--yes] [--] <npm|pip|go|cargo|gem|composer|dart|brew> [args...]")
+		fmt.Fprintln(opts.stderr, "       libsentra guard init [zsh|bash|fish]")
+		return errUsage
+	}
+	if err := applyCommonFlags(opts, apiFlag, keyFlag, failFlag, fmtFlag, outFlag, factory); err != nil {
+		return err
+	}
+
+	code, err := guard.Run(ctx, cmdArgs, opts.client, guard.Options{
+		Strict:              *flagStrict,
+		DryRun:              *flagDryRun,
+		NonInteractive:      *flagYes,
+		FailOn:              opts.failOn,
+		AllowUnverifiedTaps: *flagAllowTaps,
+		ReportBaseURL:       opts.apiURL,
+	}, opts.stdin, opts.stdout, opts.stderr)
+	if err != nil {
+		return err
+	}
+	if code == guard.ExitPolicyFailed {
+		return errPolicyFailed
+	}
+	if code != guard.ExitOK {
+		return cmdExitError{code: code}
+	}
+	return nil
+}
