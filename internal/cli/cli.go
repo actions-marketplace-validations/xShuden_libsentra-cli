@@ -244,6 +244,8 @@ func dispatch(ctx context.Context, opts *runtimeOpts, sub string, args []string,
 		return runScan(ctx, opts, args, factory)
 	case "scan-image":
 		return runScanImage(ctx, opts, args, factory)
+	case "ci-comment":
+		return runCIComment(ctx, opts, args, factory)
 	case "sbom":
 		return runSBOM(ctx, opts, args, factory)
 	case "manifest":
@@ -1046,6 +1048,7 @@ Usage:
 Commands:
   scan [purl|file|dir]              Scan a PURL, manifest, SBOM, or CI/CD pipeline (default: .)
   scan-image [--docker IMG | TAR]   Scan container image tar/OCI layout for malware and config risks
+  ci-comment [--path DIR]           Scan manifests and post idempotent GitHub PR or GitLab MR comment
   sbom <snapshots|alerts>           List tracked SBOM snapshots or check retroactive escalation alerts
   manifest <file>                   Scan a dependency manifest or lockfile
   lookup <purl>                     Look up cached verdict & report for a package PURL
