@@ -108,7 +108,8 @@ func CheckBatch(res api.BatchScanResult, threshold Threshold, ignore IgnoreSet) 
 }
 
 func workflowFindingViolates(wf api.WorkflowFinding, threshold Threshold) bool {
-	if strings.EqualFold(strings.TrimSpace(wf.RuleID), "GHA-006") {
+	ruleID := strings.ToUpper(strings.TrimSpace(wf.RuleID))
+	if ruleID == "GHA-006" || ruleID == "CICD-006" {
 		return threshold == ThresholdMalicious || threshold == ThresholdSuspicious
 	}
 	if threshold != ThresholdSuspicious {
@@ -266,11 +267,11 @@ func CheckSTIX(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
 	}
 	var bundle struct {
 		Objects []struct {
-			Type            string   `json:"type"`
-			Name            string   `json:"name"`
-			XLibSentraPURL  string   `json:"x_libsentra_purl"`
-			XLibSentraVerd  string   `json:"x_libsentra_verdict"`
-			Labels          []string `json:"labels"`
+			Type           string   `json:"type"`
+			Name           string   `json:"name"`
+			XLibSentraPURL string   `json:"x_libsentra_purl"`
+			XLibSentraVerd string   `json:"x_libsentra_verdict"`
+			Labels         []string `json:"labels"`
 		} `json:"objects"`
 	}
 	if err := json.Unmarshal(raw, &bundle); err != nil {
@@ -318,6 +319,118 @@ func CheckSTIX(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
 
 	hasMalicious := softwareMalicious || (!sawSoftware && labelMalicious)
 	hasSuspicious := softwareSuspicious || labelHashMismatch || (!sawSoftware && labelSuspicious)
+
+	switch threshold {
+	case ThresholdMalicious:
+		return hasMalicious
+	case ThresholdSuspicious:
+		return hasMalicious || hasSuspicious
+	default:
+		return false
+	}
+}
+
+// CheckSPDX3 evaluates a raw SPDX 3.0.1 JSON-LD payload against threshold.
+func CheckSPDX3(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
+	if threshold == ThresholdNone || len(raw) == 0 {
+		return false
+	}
+	var doc struct {
+		Graph []struct {
+			Type            string   `json:"type"`
+			SPDXID          string   `json:"spdxId"`
+			PackageURL      string   `json:"software_packageUrl"`
+			AssessedElement string   `json:"assessedElement"`
+			To              []string `json:"to"`
+		} `json:"@graph"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return false
+	}
+
+	elemToPURL := make(map[string]string)
+	for _, n := range doc.Graph {
+		if n.SPDXID != "" && n.PackageURL != "" {
+			elemToPURL[n.SPDXID] = n.PackageURL
+		}
+	}
+
+	var hasMalicious, hasSuspicious bool
+	for _, n := range doc.Graph {
+		switch n.Type {
+		case "security_VexAffectedVulnAssessmentRelationship", "security_VexUnderInvestigationVulnAssessmentRelationship":
+			if p := elemToPURL[n.AssessedElement]; p != "" && ignore.Contains(p) {
+				continue
+			}
+			allIgnored := len(n.To) > 0
+			for _, ref := range n.To {
+				if p := elemToPURL[ref]; p == "" || !ignore.Contains(p) {
+					allIgnored = false
+					break
+				}
+			}
+			if allIgnored {
+				continue
+			}
+			if n.Type == "security_VexAffectedVulnAssessmentRelationship" {
+				hasMalicious = true
+			} else {
+				hasSuspicious = true
+			}
+		}
+	}
+
+	switch threshold {
+	case ThresholdMalicious:
+		return hasMalicious
+	case ThresholdSuspicious:
+		return hasMalicious || hasSuspicious
+	default:
+		return false
+	}
+}
+
+// CheckOpenVEX evaluates a raw OpenVEX v0.2.0 JSON document against threshold.
+func CheckOpenVEX(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
+	if threshold == ThresholdNone || len(raw) == 0 {
+		return false
+	}
+	var doc struct {
+		Statements []struct {
+			Status   string `json:"status"`
+			Products []struct {
+				ID          string            `json:"@id"`
+				Identifiers map[string]string `json:"identifiers"`
+			} `json:"products"`
+		} `json:"statements"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return false
+	}
+
+	var hasMalicious, hasSuspicious bool
+	for _, st := range doc.Statements {
+		allIgnored := len(st.Products) > 0
+		for _, prod := range st.Products {
+			key := prod.Identifiers["purl"]
+			if key == "" {
+				key = prod.ID
+			}
+			if key == "" || !ignore.Contains(key) {
+				allIgnored = false
+				break
+			}
+		}
+		if allIgnored {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(st.Status)) {
+		case "affected":
+			hasMalicious = true
+		case "under_investigation":
+			hasSuspicious = true
+		}
+	}
 
 	switch threshold {
 	case ThresholdMalicious:

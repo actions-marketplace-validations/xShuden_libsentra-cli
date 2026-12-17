@@ -23,6 +23,8 @@ const (
 	FormatSARIF     Format = "sarif"
 	FormatCycloneDX Format = "cyclonedx"
 	FormatSTIX      Format = "stix"
+	FormatSPDX      Format = "spdx"
+	FormatOpenVEX   Format = "openvex"
 	FormatMarkdown  Format = "markdown"
 )
 
@@ -39,10 +41,14 @@ func ParseFormat(raw string) (Format, error) {
 		return FormatCycloneDX, nil
 	case "stix", "stix2", "stix-json":
 		return FormatSTIX, nil
+	case "spdx", "spdx3", "spdx-json":
+		return FormatSPDX, nil
+	case "openvex", "vex", "openvex-json":
+		return FormatOpenVEX, nil
 	case "markdown", "md":
 		return FormatMarkdown, nil
 	default:
-		return "", fmt.Errorf("invalid format %q (expected table, json, sarif, cyclonedx, stix, or markdown)", raw)
+		return "", fmt.Errorf("invalid format %q (expected table, json, sarif, cyclonedx, stix, spdx, openvex, or markdown)", raw)
 	}
 }
 
@@ -271,6 +277,120 @@ func MergeSTIX(docs [][]byte) ([]byte, error) {
 		}
 	}
 
+	b, err := json.MarshalIndent(merged, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+// MergeSPDX3 combines multiple SPDX 3.0.1 JSON-LD documents into one graph,
+// deduplicating non-CreationInfo elements by spdxId.
+func MergeSPDX3(docs [][]byte) ([]byte, error) {
+	if len(docs) == 0 {
+		return []byte(`{"@context":"https://spdx.org/rdf/3.0.1/spdx-context.jsonld","@graph":[]}` + "\n"), nil
+	}
+	if len(docs) == 1 {
+		var pretty bytes.Buffer
+		if err := json.Indent(&pretty, docs[0], "", "  "); err == nil {
+			pretty.WriteByte('\n')
+			return pretty.Bytes(), nil
+		}
+		return append(bytes.TrimSpace(docs[0]), '\n'), nil
+	}
+
+	type spdx3Doc struct {
+		Context json.RawMessage   `json:"@context"`
+		Graph   []json.RawMessage `json:"@graph"`
+	}
+	merged := spdx3Doc{
+		Context: json.RawMessage(`"https://spdx.org/rdf/3.0.1/spdx-context.jsonld"`),
+		Graph:   make([]json.RawMessage, 0),
+	}
+	seen := make(map[string]struct{})
+	for idx, raw := range docs {
+		var doc spdx3Doc
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return nil, fmt.Errorf("parse SPDX 3.0 document: %w", err)
+		}
+		if idx == 0 && len(doc.Context) > 0 {
+			merged.Context = doc.Context
+		}
+		for _, nodeRaw := range doc.Graph {
+			var probe struct {
+				SPDXID string `json:"spdxId"`
+				ID     string `json:"@id"`
+			}
+			_ = json.Unmarshal(nodeRaw, &probe)
+			key := probe.SPDXID
+			if key == "" {
+				key = probe.ID
+			}
+			if key != "" {
+				if _, ok := seen[key]; ok {
+					continue
+				}
+				seen[key] = struct{}{}
+			}
+			merged.Graph = append(merged.Graph, nodeRaw)
+		}
+	}
+	b, err := json.MarshalIndent(merged, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+// MergeOpenVEX combines multiple OpenVEX v0.2.0 documents into one advisory statement list.
+func MergeOpenVEX(docs [][]byte) ([]byte, error) {
+	if len(docs) == 0 {
+		return []byte(`{"@context":"https://openvex.dev/ns/v0.2.0","version":1,"statements":[]}` + "\n"), nil
+	}
+	if len(docs) == 1 {
+		var pretty bytes.Buffer
+		if err := json.Indent(&pretty, docs[0], "", "  "); err == nil {
+			pretty.WriteByte('\n')
+			return pretty.Bytes(), nil
+		}
+		return append(bytes.TrimSpace(docs[0]), '\n'), nil
+	}
+
+	type vexDoc struct {
+		Context    string            `json:"@context"`
+		ID         string            `json:"@id,omitempty"`
+		Author     string            `json:"author,omitempty"`
+		Role       string            `json:"role,omitempty"`
+		Timestamp  string            `json:"timestamp,omitempty"`
+		Version    int               `json:"version"`
+		Tooling    string            `json:"tooling,omitempty"`
+		Statements []json.RawMessage `json:"statements"`
+	}
+	merged := vexDoc{
+		Context:    "https://openvex.dev/ns/v0.2.0",
+		Version:    1,
+		Statements: make([]json.RawMessage, 0),
+	}
+	for idx, raw := range docs {
+		var doc vexDoc
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return nil, fmt.Errorf("parse OpenVEX document: %w", err)
+		}
+		if idx == 0 {
+			if doc.Context != "" {
+				merged.Context = doc.Context
+			}
+			merged.ID = doc.ID
+			merged.Author = doc.Author
+			merged.Role = doc.Role
+			merged.Timestamp = doc.Timestamp
+			if doc.Version > 0 {
+				merged.Version = doc.Version
+			}
+			merged.Tooling = doc.Tooling
+		}
+		merged.Statements = append(merged.Statements, doc.Statements...)
+	}
 	b, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
 		return nil, err
