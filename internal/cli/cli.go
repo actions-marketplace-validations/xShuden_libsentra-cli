@@ -244,6 +244,8 @@ func dispatch(ctx context.Context, opts *runtimeOpts, sub string, args []string,
 		return runScan(ctx, opts, args, factory)
 	case "scan-image":
 		return runScanImage(ctx, opts, args, factory)
+	case "ci-comment":
+		return runCIComment(ctx, opts, args, factory)
 	case "sbom":
 		return runSBOM(ctx, opts, args, factory)
 	case "manifest":
@@ -750,6 +752,8 @@ func runDiff(ctx context.Context, opts *runtimeOpts, args []string, factory clie
 	fs.SetOutput(opts.stderr)
 	apiFlag, keyFlag, failFlag, fmtFlag, outFlag := attachCommonFlags(fs, opts)
 	failOnEscalation := fs.Bool("fail-on-escalation", false, "Exit non-zero if target version escalated in severity")
+	failOnPolicy := fs.Bool("fail-on-policy", false, "Exit non-zero when semantic diff policy triggers BLOCK (or REVIEW under --fail-on suspicious)")
+	diffPolicy := fs.String("policy", "standard", "Semantic diff policy profile: standard or strict")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
 	}
@@ -763,7 +767,7 @@ func runDiff(ctx context.Context, opts *runtimeOpts, args []string, factory clie
 	if err := requireKey(opts); err != nil {
 		return err
 	}
-	res, meta, err := opts.client.Diff(ctx, fs.Arg(0), fs.Arg(1))
+	res, meta, err := opts.client.DiffWithPolicy(ctx, fs.Arg(0), fs.Arg(1), strings.TrimSpace(*diffPolicy))
 	if err != nil {
 		return err
 	}
@@ -774,6 +778,12 @@ func runDiff(ctx context.Context, opts *runtimeOpts, args []string, factory clie
 	}
 	if policy.CheckDiff(res, *failOnEscalation, opts.failOn, opts.ignore) {
 		return errPolicyFailed
+	}
+	if *failOnPolicy && !opts.ignore.Contains(res.ToPURL) {
+		act := strings.ToUpper(strings.TrimSpace(res.SemanticPolicyAction))
+		if act == "BLOCK" || (act == "REVIEW" && opts.failOn == policy.ThresholdSuspicious) {
+			return errPolicyFailed
+		}
 	}
 	return nil
 }
@@ -1038,6 +1048,7 @@ Usage:
 Commands:
   scan [purl|file|dir]              Scan a PURL, manifest, SBOM, or CI/CD pipeline (default: .)
   scan-image [--docker IMG | TAR]   Scan container image tar/OCI layout for malware and config risks
+  ci-comment [--path DIR]           Scan manifests and post idempotent GitHub PR or GitLab MR comment
   sbom <snapshots|alerts>           List tracked SBOM snapshots or check retroactive escalation alerts
   manifest <file>                   Scan a dependency manifest or lockfile
   lookup <purl>                     Look up cached verdict & report for a package PURL

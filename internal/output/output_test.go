@@ -267,4 +267,37 @@ func TestMarkdownAutolinkEscapeAndSingleDocSARIFValidation(t *testing.T) {
 	if err != nil || !strings.Contains(string(vexMerged), "affected") || !strings.Contains(string(vexMerged), "not_affected") {
 		t.Fatalf("MergeOpenVEX failed: err=%v out=%s", err, string(vexMerged))
 	}
+
+	var repBuf bytes.Buffer
+	rep := &api.PackageReport{
+		PURL:    "pkg:npm/demo@1.0.0",
+		Verdict: "NO_MALWARE_DETECTED",
+		Scorecard: &api.PackageScorecard{
+			OverallScore: 95, Grade: "A", MalwareScore: 100, VulnScore: 100, LicenseScore: 100, LicenseCategory: "permissive", HealthScore: 85,
+		},
+	}
+	if err := RenderPackageReport(&repBuf, "analyzed", rep.PURL, false, rep, FormatTable, nil, api.RateLimit{}); err != nil {
+		t.Fatalf("RenderPackageReport scorecard failed: %v", err)
+	}
+	if !strings.Contains(repBuf.String(), "95/100 (Grade A)") {
+		t.Fatalf("expected scorecard line in output, got:\n%s", repBuf.String())
+	}
+
+	var diffBuf bytes.Buffer
+	diffRes := api.DiffResult{
+		Status:               "compared",
+		FromPURL:             "pkg:npm/demo@1.0.0",
+		ToPURL:               "pkg:npm/demo@1.0.1",
+		FromVerdict:          "NO_MALWARE_DETECTED",
+		ToVerdict:            "SUSPICIOUS",
+		SemverJump:           "patch",
+		SemanticPolicyAction: "BLOCK",
+		PolicyViolations:     []api.DiffPolicyViolation{{RuleID: "DIFF-002", Severity: "high", Action: "BLOCK", Message: "New install hook on patch"}},
+	}
+	if err := RenderDiff(&diffBuf, diffRes, FormatTable, nil, api.RateLimit{}); err != nil {
+		t.Fatalf("RenderDiff failed: %v", err)
+	}
+	if !strings.Contains(diffBuf.String(), "DIFF-002") || !strings.Contains(diffBuf.String(), "action=BLOCK") {
+		t.Fatalf("expected semantic diff policy violation in output, got:\n%s", diffBuf.String())
+	}
 }

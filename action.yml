@@ -18,7 +18,7 @@ inputs:
     required: false
     default: "malicious"
   format:
-    description: "Output format: table, json, sarif, cyclonedx, stix, or markdown"
+    description: "Output format: table, json, sarif, cyclonedx, spdx, openvex, stix, or markdown"
     required: false
     default: "table"
   sarif-file:
@@ -42,9 +42,9 @@ inputs:
     required: false
     default: ${{ github.token }}
   version:
-    description: "libsentra CLI release tag (e.g. v0.1.10) or latest"
+    description: "libsentra CLI release tag (e.g. v0.2.1) or latest"
     required: false
-    default: "v0.1.10"
+    default: "v0.2.1"
   verify-signature:
     description: "Verify Cosign keyless bundle when available: auto (default), true (strict), or false"
     required: false

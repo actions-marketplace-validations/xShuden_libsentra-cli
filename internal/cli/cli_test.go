@@ -721,6 +721,65 @@ func TestScanImageSPDXOpenVEXAndSBOMAlerts(t *testing.T) {
 	if code != ExitPolicyFailed || !strings.Contains(out.String(), "late-worm") {
 		t.Fatalf("sbom alerts code=%d want ExitPolicyFailed out=%q err=%q", code, out.String(), errBuf.String())
 	}
+
+	// diff --policy strict --fail-on-policy exits ExitPolicyFailed on BLOCK.
+	diffSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"compared","from_purl":"pkg:npm/a@1.0.0","to_purl":"pkg:npm/a@1.0.1","from_verdict":"NO_MALWARE_DETECTED","to_verdict":"NO_MALWARE_DETECTED","semver_jump":"patch","semantic_policy_action":"BLOCK","policy_violations":[{"rule_id":"DIFF-002","severity":"high","action":"BLOCK","message":"New install hook"}]}`))
+	}))
+	defer diffSrv.Close()
+	out.Reset()
+	errBuf.Reset()
+	code = runWithFactory([]string{"--key", "ls_live_test", "diff", "--policy", "strict", "--fail-on-policy", "pkg:npm/a@1.0.0", "pkg:npm/a@1.0.1"}, BuildInfo{Version: "0.2.0"}, strings.NewReader(""), &out, &errBuf, testFactory(diffSrv.URL))
+	if code != ExitPolicyFailed || !strings.Contains(out.String(), "DIFF-002") {
+		t.Fatalf("diff --fail-on-policy code=%d want ExitPolicyFailed out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// ci-comment posts idempotent GitHub PR comment (PATCH when marker exists) and returns ExitPolicyFailed.
+	var ghMethod string
+	scmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/issues/9/comments"):
+			_, _ = w.Write([]byte(`[{"id":777,"body":"<!-- libsentra-pr-guard -->\nold"}]`))
+		case (r.Method == http.MethodPatch || r.Method == http.MethodPost) && strings.Contains(r.URL.Path, "/issues/comments/777"):
+			ghMethod = r.Method
+			_, _ = w.Write([]byte(`{"id":777}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/merge_requests/5/notes"):
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/merge_requests/5/notes"):
+			_, _ = w.Write([]byte(`{"id":888}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer scmSrv.Close()
+
+	malScanSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"summary":{"total_dependencies":1,"analyzed":1,"malicious":1,"overall_policy":"BLOCK"},"dependencies":[{"purl":"pkg:pypi/evil@1.0.0","verdict":"MALICIOUS","policy_decision":"BLOCK","overall_score":5,"risk_grade":"F"}]}`))
+	}))
+	defer malScanSrv.Close()
+
+	t.Setenv("GITHUB_TOKEN", "ghs_test")
+	out.Reset()
+	errBuf.Reset()
+	code = runWithFactory([]string{"--key", "ls_live_test", "ci-comment", "--github-api", scmSrv.URL, "--github-repo", "acme/app", "--pr", "9", "requirements.txt"}, BuildInfo{Version: "0.2.0"}, strings.NewReader(""), &out, &errBuf, testFactory(malScanSrv.URL))
+	if code != ExitPolicyFailed || ghMethod != http.MethodPatch || !strings.Contains(out.String(), "<!-- libsentra-pr-guard -->") {
+		t.Fatalf("ci-comment GitHub upsert unexpected: code=%d method=%q out=%q err=%q", code, ghMethod, out.String(), errBuf.String())
+	}
+
+	// ci-comment --dry-run succeeds on clean response without calling SCM API.
+	cleanScanSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"summary":{"total_dependencies":1,"analyzed":1,"clean":1,"overall_policy":"ALLOW"},"dependencies":[{"purl":"pkg:pypi/requests@2.32.3","verdict":"NO_MALWARE_DETECTED","policy_decision":"ALLOW","overall_score":98,"risk_grade":"A"}]}`))
+	}))
+	defer cleanScanSrv.Close()
+	out.Reset()
+	errBuf.Reset()
+	code = runWithFactory([]string{"--key", "ls_live_test", "ci-comment", "--dry-run", "requirements.txt"}, BuildInfo{Version: "0.2.0"}, strings.NewReader(""), &out, &errBuf, testFactory(cleanScanSrv.URL))
+	if code != ExitOK || !strings.Contains(out.String(), "LibSentra Supply-Chain Scan Summary") {
+		t.Fatalf("ci-comment dry-run code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
 }
 
 func writeSyntheticDockerImageTar(dstPath string) error {

@@ -319,17 +319,32 @@ type ReportFinding struct {
 	} `json:"scope,omitempty"`
 }
 
+// PackageScorecard models the unified Malware + CVE + License + Health scorecard.
+type PackageScorecard struct {
+	OverallScore    int      `json:"overall_score"`
+	Grade           string   `json:"grade"`
+	MalwareScore    int      `json:"malware_score"`
+	VulnScore       int      `json:"vuln_score"`
+	LicenseScore    int      `json:"license_score"`
+	HealthScore     int      `json:"health_score"`
+	DetectedLicense string   `json:"detected_license,omitempty"`
+	LicenseCategory string   `json:"license_category"`
+	CVECount        int      `json:"cve_count"`
+	RiskFactors     []string `json:"risk_factors,omitempty"`
+}
+
 // PackageReport models a package analysis report payload.
 type PackageReport struct {
-	ReportID       string          `json:"report_id,omitempty"`
-	PURL           string          `json:"purl,omitempty"`
-	Ecosystem      string          `json:"ecosystem,omitempty"`
-	Verdict        string          `json:"verdict"`
-	Coverage       string          `json:"coverage,omitempty"`
-	ConfidenceBand string          `json:"confidence_band,omitempty"`
-	PolicyDecision string          `json:"policy_decision,omitempty"`
-	ArchiveSHA256  string          `json:"archive_sha256,omitempty"`
-	Evidence       []ReportFinding `json:"evidence,omitempty"`
+	ReportID       string            `json:"report_id,omitempty"`
+	PURL           string            `json:"purl,omitempty"`
+	Ecosystem      string            `json:"ecosystem,omitempty"`
+	Verdict        string            `json:"verdict"`
+	Coverage       string            `json:"coverage,omitempty"`
+	ConfidenceBand string            `json:"confidence_band,omitempty"`
+	PolicyDecision string            `json:"policy_decision,omitempty"`
+	ArchiveSHA256  string            `json:"archive_sha256,omitempty"`
+	Evidence       []ReportFinding   `json:"evidence,omitempty"`
+	Scorecard      *PackageScorecard `json:"scorecard,omitempty"`
 }
 
 // LookupResult models GET /api/v1/lookup and POST /api/v1/scans.
@@ -362,6 +377,8 @@ type DependencyResult struct {
 	ExpectedSHA256   string              `json:"expected_sha256,omitempty"`
 	HashStatus       string              `json:"hash_status,omitempty"`
 	SupplyChainTags  []string            `json:"supply_chain_tags,omitempty"`
+	OverallScore     int                 `json:"overall_score,omitempty"`
+	RiskGrade        string              `json:"risk_grade,omitempty"`
 	EvidenceCount    int                 `json:"evidence_count"`
 	Findings         []DependencyFinding `json:"findings,omitempty"`
 }
@@ -434,27 +451,38 @@ type DiffFinding struct {
 	Description string `json:"description"`
 }
 
+// DiffPolicyViolation models a semantic version upgrade policy violation.
+type DiffPolicyViolation struct {
+	RuleID   string `json:"rule_id"`
+	Severity string `json:"severity"`
+	Action   string `json:"action"`
+	Message  string `json:"message"`
+}
+
 // DiffResult models GET /api/v1/diff.
 type DiffResult struct {
-	Status             string        `json:"status"`
-	PackageKey         string        `json:"package_key"`
-	FromPURL           string        `json:"from_purl"`
-	ToPURL             string        `json:"to_purl"`
-	FromAnalyzed       bool          `json:"from_analyzed"`
-	ToAnalyzed         bool          `json:"to_analyzed"`
-	FromQueued         bool          `json:"from_queued,omitempty"`
-	ToQueued           bool          `json:"to_queued,omitempty"`
-	FromVerdict        string        `json:"from_verdict,omitempty"`
-	ToVerdict          string        `json:"to_verdict,omitempty"`
-	FromPolicy         string        `json:"from_policy,omitempty"`
-	ToPolicy           string        `json:"to_policy,omitempty"`
-	FileCountDelta     int           `json:"file_count_delta,omitempty"`
-	ExpandedBytesDelta int64         `json:"expanded_bytes_delta,omitempty"`
-	VerdictEscalated   bool          `json:"verdict_escalated,omitempty"`
-	RiskChanged        bool          `json:"risk_changed,omitempty"`
-	Summary            string        `json:"summary,omitempty"`
-	AddedFindings      []DiffFinding `json:"added_findings,omitempty"`
-	RemovedFindings    []DiffFinding `json:"removed_findings,omitempty"`
+	Status               string                `json:"status"`
+	PackageKey           string                `json:"package_key"`
+	FromPURL             string                `json:"from_purl"`
+	ToPURL               string                `json:"to_purl"`
+	FromAnalyzed         bool                  `json:"from_analyzed"`
+	ToAnalyzed           bool                  `json:"to_analyzed"`
+	FromQueued           bool                  `json:"from_queued,omitempty"`
+	ToQueued             bool                  `json:"to_queued,omitempty"`
+	FromVerdict          string                `json:"from_verdict,omitempty"`
+	ToVerdict            string                `json:"to_verdict,omitempty"`
+	FromPolicy           string                `json:"from_policy,omitempty"`
+	ToPolicy             string                `json:"to_policy,omitempty"`
+	FileCountDelta       int                   `json:"file_count_delta,omitempty"`
+	ExpandedBytesDelta   int64                 `json:"expanded_bytes_delta,omitempty"`
+	VerdictEscalated     bool                  `json:"verdict_escalated,omitempty"`
+	RiskChanged          bool                  `json:"risk_changed,omitempty"`
+	SemverJump           string                `json:"semver_jump,omitempty"`
+	SemanticPolicyAction string                `json:"semantic_policy_action,omitempty"`
+	PolicyViolations     []DiffPolicyViolation `json:"policy_violations,omitempty"`
+	Summary              string                `json:"summary,omitempty"`
+	AddedFindings        []DiffFinding         `json:"added_findings,omitempty"`
+	RemovedFindings      []DiffFinding         `json:"removed_findings,omitempty"`
 }
 
 // Me calls GET /api/v1/auth/me.
@@ -563,9 +591,17 @@ func (c *Client) ScanManifestWithOptions(ctx context.Context, filename, format, 
 
 // Diff calls GET /api/v1/diff?from=...&to=...
 func (c *Client) Diff(ctx context.Context, fromPURL, toPURL string) (DiffResult, Response, error) {
-	path := "/api/v1/diff?from=" + url.QueryEscape(strings.TrimSpace(fromPURL)) +
+	return c.DiffWithPolicy(ctx, fromPURL, toPURL, "")
+}
+
+// DiffWithPolicy calls GET /api/v1/diff?from=...&to=...&policy=<standard|strict>.
+func (c *Client) DiffWithPolicy(ctx context.Context, fromPURL, toPURL, policyMode string) (DiffResult, Response, error) {
+	reqPath := "/api/v1/diff?from=" + url.QueryEscape(strings.TrimSpace(fromPURL)) +
 		"&to=" + url.QueryEscape(strings.TrimSpace(toPURL))
-	resp, err := c.do(ctx, http.MethodGet, path, "", nil)
+	if pm := strings.ToLower(strings.TrimSpace(policyMode)); pm != "" {
+		reqPath += "&policy=" + url.QueryEscape(pm)
+	}
+	resp, err := c.do(ctx, http.MethodGet, reqPath, "", nil)
 	if err != nil {
 		return DiffResult{}, Response{}, err
 	}

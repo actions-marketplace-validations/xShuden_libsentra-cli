@@ -453,6 +453,11 @@ func RenderPackageReport(w io.Writer, status, purl string, queued bool, rep *api
 		fmt.Fprintf(w, "### LibSentra Package Report: `%s`\n", escapeMD(purl))
 		fmt.Fprintf(w, "- **Verdict:** %s\n- **Policy:** %s\n- **Coverage:** %s\n- **Findings:** %d\n",
 			escapeMD(verdictLabel), escapeMD(policyLabel), escapeMD(coverageLabel), len(findings))
+		if rep != nil && rep.Scorecard != nil {
+			sc := rep.Scorecard
+			fmt.Fprintf(w, "- **Scorecard:** %d/100 (Grade `%s`) | Malware=%d, Vuln=%d, License=%d (%s), Health=%d\n",
+				sc.OverallScore, escapeMD(sc.Grade), sc.MalwareScore, sc.VulnScore, sc.LicenseScore, escapeMD(sc.LicenseCategory), sc.HealthScore)
+		}
 		if len(findings) > 0 {
 			fmt.Fprintln(w, "\n| Severity | Location | Description |")
 			fmt.Fprintln(w, "|---|---|---|")
@@ -476,6 +481,11 @@ func RenderPackageReport(w io.Writer, status, purl string, queued bool, rep *api
 		sanitizeTerminal(purl), sanitizeTerminal(verdictLabel), sanitizeTerminal(policyLabel), sanitizeTerminal(coverageLabel), len(findings))
 	if err := tw.Flush(); err != nil {
 		return err
+	}
+	if rep != nil && rep.Scorecard != nil {
+		sc := rep.Scorecard
+		fmt.Fprintf(w, "Scorecard: %d/100 (Grade %s) | Malware=%d Vuln=%d License=%d Health=%d\n",
+			sc.OverallScore, sanitizeTerminal(sc.Grade), sc.MalwareScore, sc.VulnScore, sc.LicenseScore, sc.HealthScore)
 	}
 	if len(findings) > 0 {
 		fmt.Fprintln(w)
@@ -708,6 +718,16 @@ func RenderDiff(w io.Writer, d api.DiffResult, format Format, raw []byte, rl api
 			escapeMD(d.FromPURL), escapeMD(HumanVerdict(d.FromVerdict)),
 			escapeMD(d.ToPURL), escapeMD(HumanVerdict(d.ToVerdict)),
 			d.VerdictEscalated, escapeMD(d.Summary))
+		if d.SemverJump != "" || d.SemanticPolicyAction != "" {
+			fmt.Fprintf(w, "- **Semver Jump:** `%s`\n- **Semantic Policy:** `%s`\n", escapeMD(d.SemverJump), escapeMD(d.SemanticPolicyAction))
+		}
+		if len(d.PolicyViolations) > 0 {
+			fmt.Fprintln(w, "\n| Rule | Severity | Action | Violation |")
+			fmt.Fprintln(w, "|---|---|---|---|")
+			for _, v := range d.PolicyViolations {
+				fmt.Fprintf(w, "| `%s` | %s | `%s` | %s |\n", escapeMD(v.RuleID), escapeMD(v.Severity), escapeMD(v.Action), escapeMD(v.Message))
+			}
+		}
 		if len(d.AddedFindings) > 0 {
 			fmt.Fprintln(w, "\n| Layer | Severity | Location | Added Finding |")
 			fmt.Fprintln(w, "|---|---|---|---|")
@@ -727,6 +747,13 @@ func RenderDiff(w io.Writer, d api.DiffResult, format Format, raw []byte, rl api
 	)
 	if err := tw.Flush(); err != nil {
 		return err
+	}
+	if d.SemverJump != "" || d.SemanticPolicyAction != "" {
+		fmt.Fprintf(w, "Semantic Policy: jump=%s action=%s\n", sanitizeTerminal(d.SemverJump), sanitizeTerminal(d.SemanticPolicyAction))
+	}
+	for _, v := range d.PolicyViolations {
+		fmt.Fprintf(w, "  ! [%s] %s (%s): %s\n",
+			sanitizeTerminal(strings.ToUpper(v.Action)), sanitizeTerminal(v.RuleID), sanitizeTerminal(v.Severity), sanitizeTerminal(v.Message))
 	}
 	if d.Summary != "" {
 		fmt.Fprintf(w, "Summary: %s\n", sanitizeTerminal(d.Summary))
