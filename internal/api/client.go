@@ -412,6 +412,7 @@ type AIComponentSummary struct {
 type BatchScanResult struct {
 	SchemaVersion    string               `json:"schema_version"`
 	GeneratedAt      time.Time            `json:"generated_at"`
+	SnapshotID       string               `json:"snapshot_id,omitempty"`
 	Filename         string               `json:"filename"`
 	ManifestType     string               `json:"manifest_type"`
 	SBOMFormat       string               `json:"sbom_format,omitempty"`
@@ -523,8 +524,13 @@ func (c *Client) Scan(ctx context.Context, purl string) (PackageReport, Response
 	return rep, resp, nil
 }
 
-// ScanManifest calls POST /api/v1/batch/manifest?filename=...&format=json|sarif|cyclonedx|stix.
+// ScanManifest calls POST /api/v1/batch/manifest?filename=...&format=json|sarif|cyclonedx|stix|spdx|openvex.
 func (c *Client) ScanManifest(ctx context.Context, filename string, format string, body []byte) (Response, error) {
+	return c.ScanManifestWithOptions(ctx, filename, format, "", "", body)
+}
+
+// ScanManifestWithOptions calls POST /api/v1/batch/manifest with optional snapshot tracking and project metadata.
+func (c *Client) ScanManifestWithOptions(ctx context.Context, filename, format, track, project string, body []byte) (Response, error) {
 	if int64(len(body)) > MaxManifestBytes {
 		return Response{}, fmt.Errorf("manifest %q exceeds %d MiB limit", filename, MaxManifestBytes>>20)
 	}
@@ -536,13 +542,23 @@ func (c *Client) ScanManifest(ctx context.Context, filename string, format strin
 		fmtParam = "cyclonedx"
 	case "stix", "stix2", "stix-json":
 		fmtParam = "stix"
+	case "spdx", "spdx3", "spdx-json":
+		fmtParam = "spdx"
+	case "openvex", "vex", "openvex-json":
+		fmtParam = "openvex"
 	default:
 		fmtParam = "json"
 	}
-	path := fmt.Sprintf("/api/v1/batch/manifest?filename=%s&format=%s",
+	reqPath := fmt.Sprintf("/api/v1/batch/manifest?filename=%s&format=%s",
 		url.QueryEscape(filename), url.QueryEscape(fmtParam),
 	)
-	return c.do(ctx, http.MethodPost, path, "application/octet-stream", bytes.NewReader(body))
+	if strings.TrimSpace(track) != "" {
+		reqPath += "&track=" + url.QueryEscape(strings.TrimSpace(track))
+	}
+	if strings.TrimSpace(project) != "" {
+		reqPath += "&project=" + url.QueryEscape(strings.TrimSpace(project))
+	}
+	return c.do(ctx, http.MethodPost, reqPath, "application/octet-stream", bytes.NewReader(body))
 }
 
 // Diff calls GET /api/v1/diff?from=...&to=...
@@ -613,6 +629,16 @@ func (c *Client) WatchlistDelete(ctx context.Context, id string) (Response, erro
 // WatchlistAlerts calls GET /api/v1/watchlists/alerts.
 func (c *Client) WatchlistAlerts(ctx context.Context) (Response, error) {
 	return c.do(ctx, http.MethodGet, "/api/v1/watchlists/alerts", "", nil)
+}
+
+// SBOMSnapshots calls GET /api/v1/sbom/snapshots.
+func (c *Client) SBOMSnapshots(ctx context.Context) (Response, error) {
+	return c.do(ctx, http.MethodGet, "/api/v1/sbom/snapshots", "", nil)
+}
+
+// SBOMRetroactiveAlerts calls GET /api/v1/sbom/retroactive-alerts.
+func (c *Client) SBOMRetroactiveAlerts(ctx context.Context) (Response, error) {
+	return c.do(ctx, http.MethodGet, "/api/v1/sbom/retroactive-alerts", "", nil)
 }
 
 func (c *Client) do(ctx context.Context, method, path, contentType string, body io.ReadSeeker) (Response, error) {

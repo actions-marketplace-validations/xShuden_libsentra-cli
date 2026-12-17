@@ -71,6 +71,18 @@ libsentra scan --format cyclonedx --out libsentra.cdx.json bom.json
 libsentra scan --format stix --out libsentra.stix.json bom.json
 libsentra lookup --format stix pkg:npm/lodash@4.17.21
 
+# Export SPDX 3.0.1 AIBOM or OpenVEX v0.2.0 triage statements (Pro / Enterprise)
+libsentra scan --format spdx --out libsentra.spdx.json --track true --project my-app package-lock.json
+libsentra scan --format openvex --out libsentra.openvex.json bom.json
+
+# Scan container images (Docker save tar, OCI layout, or --docker) for malware & config risks
+libsentra scan-image --docker ghcr.io/org/service:1.2.3
+libsentra scan-image --format sarif --out image.sarif ./image.tar
+
+# Check retroactive SBOM escalations after post-release malware disclosures
+libsentra sbom snapshots
+libsentra sbom alerts --fail-on malicious
+
 # Fail CI on suspicious or malicious verdicts
 libsentra scan --fail-on suspicious requirements.txt
 

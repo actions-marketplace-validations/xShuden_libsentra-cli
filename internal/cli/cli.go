@@ -12,11 +12,13 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/xShuden/libsentra-cli/internal/api"
+	"github.com/xShuden/libsentra-cli/internal/container"
 	"github.com/xShuden/libsentra-cli/internal/discover"
 	"github.com/xShuden/libsentra-cli/internal/mcp"
 	"github.com/xShuden/libsentra-cli/internal/output"
@@ -56,6 +58,8 @@ type runtimeOpts struct {
 	allowPrivateAPI    bool
 	project            projectConfig
 	ignore             policy.IgnoreSet
+	trackSnapshot      string
+	projectName        string
 	client             *api.Client
 	stdin              io.Reader
 	stdout             io.Writer
@@ -78,7 +82,7 @@ func runWithFactory(argv []string, build BuildInfo, stdin io.Reader, stdout, std
 	flagAPI := rootFS.String("api", "", "LibSentra API base URL")
 	flagKey := rootFS.String("key", "", "LibSentra API key (prefer LIBSENTRA_API_KEY; visible in ps if passed via CLI)")
 	flagFailOn := rootFS.String("fail-on", "", "Policy gate threshold: malicious, suspicious, or none")
-	flagFormat := rootFS.String("format", "", "Output format: table, json, sarif, cyclonedx, stix, or markdown")
+	flagFormat := rootFS.String("format", "", "Output format: table, json, sarif, cyclonedx, stix, spdx, openvex, or markdown")
 	flagOut := rootFS.String("out", "", "Write rendered output to file")
 	flagConfig := rootFS.String("config", ".libsentra.json", "Optional project config JSON path")
 	flagIgnoreRepoConfig := rootFS.Bool("ignore-repo-config", false, "Ignore repository .libsentra.json exclusions/ignores (recommended in fork-PR CI gates)")
@@ -238,6 +242,10 @@ func dispatch(ctx context.Context, opts *runtimeOpts, sub string, args []string,
 		return runAuth(ctx, opts, args, factory)
 	case "scan":
 		return runScan(ctx, opts, args, factory)
+	case "scan-image":
+		return runScanImage(ctx, opts, args, factory)
+	case "sbom":
+		return runSBOM(ctx, opts, args, factory)
 	case "manifest":
 		return runManifestAlias(ctx, opts, args, factory)
 	case "lookup":
@@ -262,7 +270,7 @@ func attachCommonFlags(fs *flag.FlagSet, opts *runtimeOpts) (apiFlag, keyFlag, f
 	apiFlag = fs.String("api", opts.apiURL, "LibSentra API base URL")
 	keyFlag = fs.String("key", "", "LibSentra API key (prefer LIBSENTRA_API_KEY; visible in ps if passed via CLI)")
 	failFlag = fs.String("fail-on", string(opts.failOn), "Policy gate: malicious, suspicious, or none")
-	fmtFlag = fs.String("format", string(opts.format), "Output format: table, json, sarif, cyclonedx, stix, or markdown")
+	fmtFlag = fs.String("format", string(opts.format), "Output format: table, json, sarif, cyclonedx, stix, spdx, openvex, or markdown")
 	outFlag = fs.String("out", opts.outPath, "Write output to file")
 	return
 }
@@ -476,6 +484,8 @@ func runScan(ctx context.Context, opts *runtimeOpts, args []string, factory clie
 	fs.SetOutput(opts.stderr)
 	apiFlag, keyFlag, failFlag, fmtFlag, outFlag := attachCommonFlags(fs, opts)
 	dirFlag := fs.String("dir", "", "Scan all supported manifests in directory")
+	trackFlag := fs.String("track", "", "Track SBOM snapshot for retroactive alerting (true|false)")
+	projFlag := fs.String("project", "", "Project label attached to tracked SBOM snapshot")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
 	}
@@ -485,6 +495,8 @@ func runScan(ctx context.Context, opts *runtimeOpts, args []string, factory clie
 	if err := requireKey(opts); err != nil {
 		return err
 	}
+	opts.trackSnapshot = strings.TrimSpace(*trackFlag)
+	opts.projectName = strings.TrimSpace(*projFlag)
 
 	target := strings.TrimSpace(*dirFlag)
 	if fs.NArg() > 1 {
@@ -574,21 +586,15 @@ func scanFiles(ctx context.Context, opts *runtimeOpts, baseDir string, files []s
 		sarifDocs      [][]byte
 		cdxDocs        [][]byte
 		stixDocs       [][]byte
+		spdxDocs       [][]byte
+		vexDocs        [][]byte
 		items          []output.BatchReportItem
 		aggregateBytes int
 		lastRL         api.RateLimit
 		violated       bool
 	)
 
-	apiFormat := "json"
-	switch opts.format {
-	case output.FormatSARIF:
-		apiFormat = "sarif"
-	case output.FormatCycloneDX:
-		apiFormat = "cyclonedx"
-	case output.FormatSTIX:
-		apiFormat = "stix"
-	}
+	apiFormat := batchAPIFormat(opts.format)
 
 	for _, relOrPath := range files {
 		fullPath := relOrPath
@@ -607,7 +613,7 @@ func scanFiles(ctx context.Context, opts *runtimeOpts, baseDir string, files []s
 		if err != nil {
 			return fmt.Errorf("read %s: %w", displayPath, err)
 		}
-		resp, err := opts.client.ScanManifest(ctx, displayPath, apiFormat, raw)
+		resp, err := opts.client.ScanManifestWithOptions(ctx, displayPath, apiFormat, opts.trackSnapshot, opts.projectName, raw)
 		if err != nil {
 			return err
 		}
@@ -636,6 +642,20 @@ func scanFiles(ctx context.Context, opts *runtimeOpts, baseDir string, files []s
 		if opts.format == output.FormatSTIX {
 			stixDocs = append(stixDocs, resp.Body)
 			if policy.CheckSTIX(resp.Body, opts.failOn, opts.ignore) {
+				violated = true
+			}
+			continue
+		}
+		if opts.format == output.FormatSPDX {
+			spdxDocs = append(spdxDocs, resp.Body)
+			if policy.CheckSPDX3(resp.Body, opts.failOn, opts.ignore) {
+				violated = true
+			}
+			continue
+		}
+		if opts.format == output.FormatOpenVEX {
+			vexDocs = append(vexDocs, resp.Body)
+			if policy.CheckOpenVEX(resp.Body, opts.failOn, opts.ignore) {
 				violated = true
 			}
 			continue
@@ -680,6 +700,28 @@ func scanFiles(ctx context.Context, opts *runtimeOpts, baseDir string, files []s
 		}
 	case output.FormatSTIX:
 		merged, err := output.MergeSTIX(stixDocs)
+		if err != nil {
+			return err
+		}
+		if err := emitToOutput(opts, func(w io.Writer) error {
+			_, wErr := w.Write(merged)
+			return wErr
+		}); err != nil {
+			return err
+		}
+	case output.FormatSPDX:
+		merged, err := output.MergeSPDX3(spdxDocs)
+		if err != nil {
+			return err
+		}
+		if err := emitToOutput(opts, func(w io.Writer) error {
+			_, wErr := w.Write(merged)
+			return wErr
+		}); err != nil {
+			return err
+		}
+	case output.FormatOpenVEX:
+		merged, err := output.MergeOpenVEX(vexDocs)
 		if err != nil {
 			return err
 		}
@@ -994,7 +1036,9 @@ Usage:
   libsentra [global flags] <command> [arguments]
 
 Commands:
-  scan [purl|file|dir]              Scan a PURL, manifest file, or directory (default: .)
+  scan [purl|file|dir]              Scan a PURL, manifest, SBOM, or CI/CD pipeline (default: .)
+  scan-image [--docker IMG | TAR]   Scan container image tar/OCI layout for malware and config risks
+  sbom <snapshots|alerts>           List tracked SBOM snapshots or check retroactive escalation alerts
   manifest <file>                   Scan a dependency manifest or lockfile
   lookup <purl>                     Look up cached verdict & report for a package PURL
   diff <from-purl> <to-purl>        Compare findings between two package versions
@@ -1011,7 +1055,7 @@ Global Flags:
   --api URL               LibSentra API base URL (default https://libsentra.com)
   --key KEY               LibSentra API key (prefer LIBSENTRA_API_KEY or saved login; visible in ps if passed via CLI)
   --fail-on LEVEL         Policy threshold: malicious (default), suspicious, or none
-  --format FMT            Output format: table (default), json, sarif, cyclonedx, stix, or markdown
+  --format FMT            Output format: table (default), json, sarif, cyclonedx, stix, spdx, openvex, or markdown
   --out FILE              Write rendered output to FILE in addition to stdout
   --config FILE           Project config path (default .libsentra.json)
   --ignore-repo-config    Ignore repo .libsentra.json exclusions/ignores in CI gates
@@ -1049,4 +1093,305 @@ func runMCP(opts *runtimeOpts, args []string, factory clientFactory) error {
 	}
 	// Long-lived MCP stdio sessions run without the 5-minute single-command CLI deadline.
 	return srv.Serve(context.Background(), opts.stdin, opts.stdout)
+}
+
+func batchAPIFormat(fmtVal output.Format) string {
+	switch fmtVal {
+	case output.FormatSARIF:
+		return "sarif"
+	case output.FormatCycloneDX:
+		return "cyclonedx"
+	case output.FormatSTIX:
+		return "stix"
+	case output.FormatSPDX:
+		return "spdx"
+	case output.FormatOpenVEX:
+		return "openvex"
+	default:
+		return "json"
+	}
+}
+
+func runScanImage(ctx context.Context, opts *runtimeOpts, args []string, factory clientFactory) error {
+	fs := flag.NewFlagSet("scan-image", flag.ContinueOnError)
+	fs.SetOutput(opts.stderr)
+	apiFlag, keyFlag, failFlag, fmtFlag, outFlag := attachCommonFlags(fs, opts)
+	dockerFlag := fs.String("docker", "", "Inspect a local Docker image via docker save <image:tag>")
+	trackFlag := fs.String("track", "", "Track container SBOM snapshot for retroactive alerts (true|false)")
+	projFlag := fs.String("project", "", "Project label attached to tracked SBOM snapshot")
+	if err := fs.Parse(args); err != nil {
+		return errUsage
+	}
+	if err := applyCommonFlags(opts, apiFlag, keyFlag, failFlag, fmtFlag, outFlag, factory); err != nil {
+		return err
+	}
+	if err := requireKey(opts); err != nil {
+		return err
+	}
+
+	dockerRef := strings.TrimSpace(*dockerFlag)
+	var (
+		imgRes   container.ImageScanResult
+		err      error
+		imgLabel string
+	)
+	if dockerRef != "" {
+		if err := container.ValidateImageRef(dockerRef); err != nil {
+			return fmt.Errorf("%w: %v", errUsage, err)
+		}
+		imgLabel = dockerRef
+		cmd := exec.CommandContext(ctx, "docker", "save", dockerRef)
+		stdoutPipe, pErr := cmd.StdoutPipe()
+		if pErr != nil {
+			return fmt.Errorf("docker save pipe: %w", pErr)
+		}
+		var errBuf bytes.Buffer
+		cmd.Stderr = &errBuf
+		if sErr := cmd.Start(); sErr != nil {
+			return fmt.Errorf("start docker save: %w", sErr)
+		}
+		imgRes, err = container.ExtractImageTar(stdoutPipe)
+		waitErr := cmd.Wait()
+		if err == nil && waitErr != nil {
+			err = fmt.Errorf("docker save failed: %s (%w)", strings.TrimSpace(errBuf.String()), waitErr)
+		}
+	} else {
+		if fs.NArg() != 1 {
+			fmt.Fprintln(opts.stderr, "usage: libsentra scan-image [flags] <image.tar|->  OR  libsentra scan-image --docker <image:tag>")
+			return errUsage
+		}
+		target := strings.TrimSpace(fs.Arg(0))
+		if target == "-" {
+			imgLabel = "stdin-image.tar"
+			imgRes, err = container.ExtractImageTar(opts.stdin)
+		} else {
+			safePath, pathErr := resolveSafeInputPath(target, opts.allowExternalPaths)
+			if pathErr != nil {
+				return fmt.Errorf("validate %s: %w", target, pathErr)
+			}
+			f, openErr := os.Open(safePath)
+			if openErr != nil {
+				return fmt.Errorf("open %s: %w", target, openErr)
+			}
+			defer f.Close()
+			imgLabel = filepath.Base(target)
+			imgRes, err = container.ExtractImageTar(f)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if imgRes.ImageName != "" {
+		imgLabel = imgRes.ImageName
+	}
+	if len(imgRes.PURLs) == 0 && len(imgRes.AIComponents) == 0 && len(imgRes.Findings) == 0 {
+		return fmt.Errorf("no packages, AI models, or config metadata found in container image %q", imgLabel)
+	}
+
+	bomBytes, err := container.BuildCycloneDX(imgLabel, imgRes)
+	if err != nil {
+		return fmt.Errorf("build container CycloneDX BOM: %w", err)
+	}
+
+	apiFormat := batchAPIFormat(opts.format)
+	var (
+		parsed  api.BatchScanResult
+		rawResp []byte
+		lastRL  api.RateLimit
+	)
+	if len(imgRes.PURLs) > 0 || len(imgRes.AIComponents) > 0 {
+		resp, scanErr := opts.client.ScanManifestWithOptions(ctx, "container-"+filepath.Base(imgLabel)+".cdx.json", apiFormat, strings.TrimSpace(*trackFlag), strings.TrimSpace(*projFlag), bomBytes)
+		if scanErr != nil {
+			return scanErr
+		}
+		rawResp = resp.Body
+		lastRL = resp.RateLimit
+	} else {
+		parsed = api.BatchScanResult{
+			SchemaVersion: "1.0",
+			GeneratedAt:   time.Now().UTC(),
+			Filename:      imgLabel,
+			ManifestType:  "container-image",
+			Authenticated: true,
+			Summary:       api.BatchSummary{OverallPolicy: "ALLOW"},
+		}
+	}
+
+	var violated bool
+	switch opts.format {
+	case output.FormatSARIF:
+		if len(rawResp) > 0 {
+			if policy.CheckSARIF(rawResp, opts.failOn, opts.ignore) {
+				violated = true
+			}
+			merged, err := output.MergeSARIF([][]byte{rawResp})
+			if err != nil {
+				return err
+			}
+			if err := emitToOutput(opts, func(w io.Writer) error { _, wErr := w.Write(merged); return wErr }); err != nil {
+				return err
+			}
+		}
+	case output.FormatCycloneDX:
+		if len(rawResp) > 0 {
+			if policy.CheckCycloneDX(rawResp, opts.failOn, opts.ignore) {
+				violated = true
+			}
+			merged, err := output.MergeCycloneDX([][]byte{rawResp})
+			if err != nil {
+				return err
+			}
+			if err := emitToOutput(opts, func(w io.Writer) error { _, wErr := w.Write(merged); return wErr }); err != nil {
+				return err
+			}
+		}
+	case output.FormatSTIX:
+		if len(rawResp) > 0 {
+			if policy.CheckSTIX(rawResp, opts.failOn, opts.ignore) {
+				violated = true
+			}
+			merged, err := output.MergeSTIX([][]byte{rawResp})
+			if err != nil {
+				return err
+			}
+			if err := emitToOutput(opts, func(w io.Writer) error { _, wErr := w.Write(merged); return wErr }); err != nil {
+				return err
+			}
+		}
+	case output.FormatSPDX:
+		if len(rawResp) > 0 {
+			if policy.CheckSPDX3(rawResp, opts.failOn, opts.ignore) {
+				violated = true
+			}
+			merged, err := output.MergeSPDX3([][]byte{rawResp})
+			if err != nil {
+				return err
+			}
+			if err := emitToOutput(opts, func(w io.Writer) error { _, wErr := w.Write(merged); return wErr }); err != nil {
+				return err
+			}
+		}
+	case output.FormatOpenVEX:
+		if len(rawResp) > 0 {
+			if policy.CheckOpenVEX(rawResp, opts.failOn, opts.ignore) {
+				violated = true
+			}
+			merged, err := output.MergeOpenVEX([][]byte{rawResp})
+			if err != nil {
+				return err
+			}
+			if err := emitToOutput(opts, func(w io.Writer) error { _, wErr := w.Write(merged); return wErr }); err != nil {
+				return err
+			}
+		}
+	default:
+		if len(rawResp) > 0 {
+			if err := json.Unmarshal(rawResp, &parsed); err != nil {
+				return fmt.Errorf("decode container scan response: %w", err)
+			}
+		}
+		for _, f := range imgRes.Findings {
+			parsed.WorkflowFindings = append(parsed.WorkflowFindings, api.WorkflowFinding{
+				RuleID:      f.RuleID,
+				Severity:    f.Severity,
+				Title:       f.Title,
+				Description: f.Description,
+				File:        imgLabel,
+				Remediation: f.Remediation,
+			})
+			parsed.Summary.WorkflowFindings++
+		}
+		if len(imgRes.Findings) > 0 && parsed.Summary.OverallPolicy == "ALLOW" {
+			parsed.Summary.OverallPolicy = "REVIEW"
+		}
+		if policy.CheckBatch(parsed, opts.failOn, opts.ignore) {
+			violated = true
+		}
+		outRaw, _ := json.Marshal(parsed)
+		if err := emitToOutput(opts, func(w io.Writer) error {
+			return output.RenderBatchReports(w, []output.BatchReportItem{{Path: imgLabel, Result: parsed, Raw: outRaw}}, opts.format, lastRL)
+		}); err != nil {
+			return err
+		}
+	}
+
+	if checkImageFindingsViolated(imgRes.Findings, opts.failOn) {
+		violated = true
+	}
+	if violated {
+		return errPolicyFailed
+	}
+	return nil
+}
+
+func checkImageFindingsViolated(findings []container.ImageFinding, threshold policy.Threshold) bool {
+	if threshold == policy.ThresholdNone {
+		return false
+	}
+	for _, f := range findings {
+		if f.RuleID == "IMG-002" {
+			return threshold == policy.ThresholdMalicious || threshold == policy.ThresholdSuspicious
+		}
+		if threshold == policy.ThresholdSuspicious && (f.Severity == "high" || f.Severity == "critical" || f.Severity == "medium") {
+			return true
+		}
+	}
+	return false
+}
+
+func runSBOM(ctx context.Context, opts *runtimeOpts, args []string, factory clientFactory) error {
+	if len(args) == 0 {
+		fmt.Fprintln(opts.stderr, "usage: libsentra sbom <snapshots|alerts>")
+		return errUsage
+	}
+	action := strings.ToLower(strings.TrimSpace(args[0]))
+	fs := flag.NewFlagSet("sbom "+action, flag.ContinueOnError)
+	fs.SetOutput(opts.stderr)
+	apiFlag, keyFlag, failFlag, fmtFlag, outFlag := attachCommonFlags(fs, opts)
+	if err := fs.Parse(args[1:]); err != nil {
+		return errUsage
+	}
+	if err := applyCommonFlags(opts, apiFlag, keyFlag, failFlag, fmtFlag, outFlag, factory); err != nil {
+		return err
+	}
+	if err := requireKey(opts); err != nil {
+		return err
+	}
+
+	var (
+		resp api.Response
+		err  error
+	)
+	switch action {
+	case "snapshots":
+		resp, err = opts.client.SBOMSnapshots(ctx)
+	case "alerts":
+		resp, err = opts.client.SBOMRetroactiveAlerts(ctx)
+	default:
+		fmt.Fprintln(opts.stderr, "usage: libsentra sbom <snapshots|alerts>")
+		return errUsage
+	}
+	if err != nil {
+		return err
+	}
+	if err := emitToOutput(opts, func(w io.Writer) error {
+		return output.WriteRawJSON(w, resp.Body)
+	}); err != nil {
+		return err
+	}
+	if action == "alerts" && opts.failOn != policy.ThresholdNone {
+		var summary struct {
+			CriticalEscalations int `json:"critical_escalations"`
+			HighEscalations     int `json:"high_escalations"`
+		}
+		if json.Unmarshal(resp.Body, &summary) == nil {
+			if summary.CriticalEscalations > 0 && (opts.failOn == policy.ThresholdMalicious || opts.failOn == policy.ThresholdSuspicious) {
+				return errPolicyFailed
+			}
+			if summary.HighEscalations > 0 && opts.failOn == policy.ThresholdSuspicious {
+				return errPolicyFailed
+			}
+		}
+	}
+	return nil
 }

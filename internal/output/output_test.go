@@ -251,4 +251,20 @@ func TestMarkdownAutolinkEscapeAndSingleDocSARIFValidation(t *testing.T) {
 	if _, err := MergeSARIF([][]byte{validSingle}); err != nil {
 		t.Fatalf("MergeSARIF failed on valid single SARIF doc: %v", err)
 	}
+
+	spdxMerged, err := MergeSPDX3([][]byte{
+		[]byte(`{"@context":"https://spdx.org/rdf/3.0.1/spdx-context.jsonld","@graph":[{"type":"software_Package","spdxId":"pkg-1","software_packageUrl":"pkg:npm/a@1.0.0"}]}`),
+		[]byte(`{"@context":"https://spdx.org/rdf/3.0.1/spdx-context.jsonld","@graph":[{"type":"software_Package","spdxId":"pkg-2","software_packageUrl":"pkg:npm/b@1.0.0"}]}`),
+	})
+	if err != nil || !strings.Contains(string(spdxMerged), "pkg-1") || !strings.Contains(string(spdxMerged), "pkg-2") {
+		t.Fatalf("MergeSPDX3 failed: err=%v out=%s", err, string(spdxMerged))
+	}
+
+	vexMerged, err := MergeOpenVEX([][]byte{
+		[]byte(`{"@context":"https://openvex.dev/ns/v0.2.0","version":1,"statements":[{"status":"affected"}]}`),
+		[]byte(`{"@context":"https://openvex.dev/ns/v0.2.0","version":1,"statements":[{"status":"not_affected"}]}`),
+	})
+	if err != nil || !strings.Contains(string(vexMerged), "affected") || !strings.Contains(string(vexMerged), "not_affected") {
+		t.Fatalf("MergeOpenVEX failed: err=%v out=%s", err, string(vexMerged))
+	}
 }

@@ -52,14 +52,24 @@ func IsManifestFilename(name string) bool {
 		"bom.json",
 		"sbom.json",
 		"aibom.json",
-		"mlbom.json":
+		"mlbom.json",
+		".gitlab-ci.yml",
+		".gitlab-ci.yaml",
+		"bitbucket-pipelines.yml",
+		"bitbucket-pipelines.yaml",
+		"azure-pipelines.yml",
+		"azure-pipelines.yaml",
+		".azure-pipelines.yml",
+		".azure-pipelines.yaml",
+		"jenkinsfile":
 		return true
 	}
 	if strings.HasSuffix(base, ".packages.lock.json") ||
 		strings.HasSuffix(base, ".csproj") ||
 		strings.HasSuffix(base, ".cdx.json") ||
 		strings.HasSuffix(base, ".cyclonedx.json") ||
-		strings.HasSuffix(base, ".spdx.json") {
+		strings.HasSuffix(base, ".spdx.json") ||
+		strings.HasSuffix(base, ".jenkinsfile") {
 		return true
 	}
 	if strings.HasPrefix(base, "requirements-") && strings.HasSuffix(base, ".txt") {

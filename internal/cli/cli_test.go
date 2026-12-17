@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"archive/tar"
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
@@ -659,4 +660,104 @@ func TestIgnoreRepoConfigAndAPIHostAllowlist(t *testing.T) {
 	if code != ExitOK || !strings.Contains(out.String(), "libsentra-mcp") || !strings.Contains(out.String(), "check_huggingface_model") {
 		t.Fatalf("libsentra mcp failed: code=%d out=%q stderr=%q", code, out.String(), errBuf.String())
 	}
+}
+
+func TestScanImageSPDXOpenVEXAndSBOMAlerts(t *testing.T) {
+	work := t.TempDir()
+	t.Chdir(work)
+
+	tarPath := filepath.Join(work, "app-image.tar")
+	if err := writeSyntheticDockerImageTar(tarPath); err != nil {
+		t.Fatalf("write synthetic image tar: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/batch/manifest" && r.URL.Query().Get("format") == "spdx":
+			w.Header().Set("Content-Type", "application/ld+json")
+			_, _ = w.Write([]byte(`{"@context":"https://spdx.org/rdf/3.0.1/spdx-context.jsonld","@graph":[{"type":"software_Package","spdxId":"p1","software_packageUrl":"pkg:npm/lodash@4.17.21"}]}`))
+		case r.URL.Path == "/api/v1/batch/manifest" && r.URL.Query().Get("format") == "openvex":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"@context":"https://openvex.dev/ns/v0.2.0","version":1,"statements":[{"status":"not_affected","products":[{"@id":"pkg:npm/lodash@4.17.21"}]}]}`))
+		case r.URL.Path == "/api/v1/batch/manifest":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"filename":"container.cdx.json","summary":{"total_dependencies":1,"analyzed":1,"clean":1,"highest_verdict":"NO_MALWARE_DETECTED","overall_policy":"ALLOW"},"dependencies":[{"purl":"pkg:npm/lodash@4.17.21","ecosystem":"npm","status":"analyzed","verdict":"NO_MALWARE_DETECTED","policy_decision":"ALLOW"}]}`))
+		case r.URL.Path == "/api/v1/sbom/retroactive-alerts":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"total_snapshots":1,"affected_snapshots":1,"critical_escalations":1,"high_escalations":0,"alerts":[{"snapshot_id":"sbom-1","purl":"pkg:npm/late-worm@1.0.0","severity":"critical"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// scan-image fails with ExitPolicyFailed when IMG-002 (secret in ENV) is detected.
+	var out, errBuf bytes.Buffer
+	code := runWithFactory([]string{"--key", "ls_live_test", "scan-image", "app-image.tar"}, BuildInfo{Version: "0.2.0"}, strings.NewReader(""), &out, &errBuf, testFactory(srv.URL))
+	if code != ExitPolicyFailed {
+		t.Fatalf("scan-image code=%d, want ExitPolicyFailed (%d) out=%q err=%q", code, ExitPolicyFailed, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "IMG-002") || !strings.Contains(out.String(), "IMG-001") {
+		t.Fatalf("expected IMG-001 and IMG-002 in scan-image output, got:\n%s", out.String())
+	}
+
+	// spdx & openvex formats work cleanly on manifests.
+	if err := os.WriteFile("requirements.txt", []byte("requests==2.32.3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, fmtName := range []string{"spdx", "openvex"} {
+		out.Reset()
+		errBuf.Reset()
+		code = runWithFactory([]string{"--key", "ls_live_test", "scan", "--format", fmtName, "requirements.txt"}, BuildInfo{Version: "0.2.0"}, strings.NewReader(""), &out, &errBuf, testFactory(srv.URL))
+		if code != ExitOK {
+			t.Fatalf("scan --format %s code=%d out=%q err=%q", fmtName, code, out.String(), errBuf.String())
+		}
+	}
+
+	// sbom alerts exits ExitPolicyFailed on critical escalations.
+	out.Reset()
+	errBuf.Reset()
+	code = runWithFactory([]string{"--key", "ls_live_test", "sbom", "alerts"}, BuildInfo{Version: "0.2.0"}, strings.NewReader(""), &out, &errBuf, testFactory(srv.URL))
+	if code != ExitPolicyFailed || !strings.Contains(out.String(), "late-worm") {
+		t.Fatalf("sbom alerts code=%d want ExitPolicyFailed out=%q err=%q", code, out.String(), errBuf.String())
+	}
+}
+
+func writeSyntheticDockerImageTar(dstPath string) error {
+	var layerBuf bytes.Buffer
+	ltw := tar.NewWriter(&layerBuf)
+	pkgJSON := []byte(`{"name":"lodash","version":"4.17.21"}`)
+	if err := ltw.WriteHeader(&tar.Header{Name: "app/node_modules/lodash/package.json", Mode: 0o644, Size: int64(len(pkgJSON)), Typeflag: tar.TypeReg}); err != nil {
+		return err
+	}
+	if _, err := ltw.Write(pkgJSON); err != nil {
+		return err
+	}
+	_ = ltw.Close()
+
+	cfg := []byte(`{"config":{"User":"root","Env":["GITHUB_TOKEN=ghp_1234567890abcdef123456"]}}`)
+	man := []byte(`[{"Config":"cfg.json","RepoTags":["acme/demo:1.0"],"Layers":["l1.tar"]}]`)
+
+	f, err := os.Create(dstPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	tw := tar.NewWriter(f)
+	for _, entry := range []struct {
+		name string
+		data []byte
+	}{
+		{"manifest.json", man},
+		{"cfg.json", cfg},
+		{"l1.tar", layerBuf.Bytes()},
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: entry.name, Mode: 0o644, Size: int64(len(entry.data)), Typeflag: tar.TypeReg}); err != nil {
+			return err
+		}
+		if _, err := tw.Write(entry.data); err != nil {
+			return err
+		}
+	}
+	return tw.Close()
 }

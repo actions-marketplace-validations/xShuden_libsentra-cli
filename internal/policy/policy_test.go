@@ -130,4 +130,45 @@ func TestCheckBatchWorkflowFindings(t *testing.T) {
 	if !CheckBatch(compromised, ThresholdMalicious, nil) {
 		t.Fatal("GHA-006 compromised action must fail malicious threshold")
 	}
+
+	cicdComp := api.BatchScanResult{
+		ManifestType: "gitlab-ci",
+		Summary:      api.BatchSummary{WorkflowFindings: 1, Malicious: 1, HighestVerdict: "MALICIOUS", OverallPolicy: "BLOCK"},
+		WorkflowFindings: []api.WorkflowFinding{
+			{RuleID: "CICD-006", Severity: "critical", Title: "Compromised uploader"},
+		},
+	}
+	if !CheckBatch(cicdComp, ThresholdMalicious, nil) {
+		t.Fatal("CICD-006 compromised pipeline must fail malicious threshold")
+	}
+}
+
+func TestCheckSPDX3AndOpenVEX(t *testing.T) {
+	spdxRaw := []byte(`{
+		"@context": "https://spdx.org/rdf/3.0.1/spdx-context.jsonld",
+		"@graph": [
+			{"type":"software_Package","spdxId":"pkg-1","software_packageUrl":"pkg:npm/evil@1.0.0"},
+			{"type":"security_VexAffectedVulnAssessmentRelationship","spdxId":"vex-1","assessedElement":"pkg-1","to":["pkg-1"]}
+		]
+	}`)
+	if !CheckSPDX3(spdxRaw, ThresholdMalicious, nil) {
+		t.Fatal("SPDX affected assessment must fail malicious threshold")
+	}
+	if CheckSPDX3(spdxRaw, ThresholdMalicious, NewIgnoreSet([]string{"pkg:npm/evil@1.0.0"})) {
+		t.Fatal("ignored PURL must pass CheckSPDX3")
+	}
+
+	vexRaw := []byte(`{
+		"@context":"https://openvex.dev/ns/v0.2.0",
+		"version":1,
+		"statements":[
+			{"status":"under_investigation","products":[{"@id":"pkg:pypi/suspect@0.1.0","identifiers":{"purl":"pkg:pypi/suspect@0.1.0"}}]}
+		]
+	}`)
+	if CheckOpenVEX(vexRaw, ThresholdMalicious, nil) {
+		t.Fatal("under_investigation must not fail malicious threshold")
+	}
+	if !CheckOpenVEX(vexRaw, ThresholdSuspicious, nil) {
+		t.Fatal("under_investigation must fail suspicious threshold")
+	}
 }
