@@ -721,6 +721,19 @@ func TestScanImageSPDXOpenVEXAndSBOMAlerts(t *testing.T) {
 	if code != ExitPolicyFailed || !strings.Contains(out.String(), "late-worm") {
 		t.Fatalf("sbom alerts code=%d want ExitPolicyFailed out=%q err=%q", code, out.String(), errBuf.String())
 	}
+
+	// diff --policy strict --fail-on-policy exits ExitPolicyFailed on BLOCK.
+	diffSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"compared","from_purl":"pkg:npm/a@1.0.0","to_purl":"pkg:npm/a@1.0.1","from_verdict":"NO_MALWARE_DETECTED","to_verdict":"NO_MALWARE_DETECTED","semver_jump":"patch","semantic_policy_action":"BLOCK","policy_violations":[{"rule_id":"DIFF-002","severity":"high","action":"BLOCK","message":"New install hook"}]}`))
+	}))
+	defer diffSrv.Close()
+	out.Reset()
+	errBuf.Reset()
+	code = runWithFactory([]string{"--key", "ls_live_test", "diff", "--policy", "strict", "--fail-on-policy", "pkg:npm/a@1.0.0", "pkg:npm/a@1.0.1"}, BuildInfo{Version: "0.2.0"}, strings.NewReader(""), &out, &errBuf, testFactory(diffSrv.URL))
+	if code != ExitPolicyFailed || !strings.Contains(out.String(), "DIFF-002") {
+		t.Fatalf("diff --fail-on-policy code=%d want ExitPolicyFailed out=%q err=%q", code, out.String(), errBuf.String())
+	}
 }
 
 func writeSyntheticDockerImageTar(dstPath string) error {

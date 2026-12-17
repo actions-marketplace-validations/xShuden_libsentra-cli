@@ -750,6 +750,8 @@ func runDiff(ctx context.Context, opts *runtimeOpts, args []string, factory clie
 	fs.SetOutput(opts.stderr)
 	apiFlag, keyFlag, failFlag, fmtFlag, outFlag := attachCommonFlags(fs, opts)
 	failOnEscalation := fs.Bool("fail-on-escalation", false, "Exit non-zero if target version escalated in severity")
+	failOnPolicy := fs.Bool("fail-on-policy", false, "Exit non-zero when semantic diff policy triggers BLOCK (or REVIEW under --fail-on suspicious)")
+	diffPolicy := fs.String("policy", "standard", "Semantic diff policy profile: standard or strict")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
 	}
@@ -763,7 +765,7 @@ func runDiff(ctx context.Context, opts *runtimeOpts, args []string, factory clie
 	if err := requireKey(opts); err != nil {
 		return err
 	}
-	res, meta, err := opts.client.Diff(ctx, fs.Arg(0), fs.Arg(1))
+	res, meta, err := opts.client.DiffWithPolicy(ctx, fs.Arg(0), fs.Arg(1), strings.TrimSpace(*diffPolicy))
 	if err != nil {
 		return err
 	}
@@ -774,6 +776,12 @@ func runDiff(ctx context.Context, opts *runtimeOpts, args []string, factory clie
 	}
 	if policy.CheckDiff(res, *failOnEscalation, opts.failOn, opts.ignore) {
 		return errPolicyFailed
+	}
+	if *failOnPolicy && !opts.ignore.Contains(res.ToPURL) {
+		act := strings.ToUpper(strings.TrimSpace(res.SemanticPolicyAction))
+		if act == "BLOCK" || (act == "REVIEW" && opts.failOn == policy.ThresholdSuspicious) {
+			return errPolicyFailed
+		}
 	}
 	return nil
 }
