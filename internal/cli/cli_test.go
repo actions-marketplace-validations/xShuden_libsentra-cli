@@ -650,4 +650,13 @@ func TestIgnoreRepoConfigAndAPIHostAllowlist(t *testing.T) {
 	if code != ExitOK || !strings.Contains(out.String(), "libsentra guard -- npm") || !strings.Contains(out.String(), "brew()") {
 		t.Fatalf("guard init zsh failed: code=%d out=%q stderr=%q", code, out.String(), errBuf.String())
 	}
+
+	// mcp subcommand serves JSON-RPC initialize & tools/list cleanly over stdio.
+	out.Reset()
+	errBuf.Reset()
+	mcpIn := strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
+	code = runWithFactory([]string{"--key", "ls_live_test", "mcp"}, BuildInfo{Version: "0.2.0"}, mcpIn, &out, &errBuf, testFactory(srv.URL))
+	if code != ExitOK || !strings.Contains(out.String(), "libsentra-mcp") || !strings.Contains(out.String(), "check_huggingface_model") {
+		t.Fatalf("libsentra mcp failed: code=%d out=%q stderr=%q", code, out.String(), errBuf.String())
+	}
 }

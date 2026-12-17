@@ -311,6 +311,7 @@ type ReportFinding struct {
 	Description string `json:"description"`
 	Source      *struct {
 		Engine string `json:"engine,omitempty"`
+		RuleID string `json:"rule_id,omitempty"`
 	} `json:"source,omitempty"`
 	Scope *struct {
 		VirtualPath string `json:"virtual_path,omitempty"`

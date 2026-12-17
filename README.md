@@ -115,6 +115,25 @@ libsentra guard --strict -- brew install custom/tap/tool
 
 ---
 
+## AI Coding Agent MCP Server (`libsentra mcp`)
+
+Give Claude Code, Cursor, Windsurf, or Codex a read-only MCP toolset to verify npm/PyPI/Hugging Face/MCP packages and scan lockfiles before recommending or installing dependencies:
+
+```json
+{
+  "mcpServers": {
+    "libsentra": {
+      "command": "libsentra",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Tools exposed over stdio JSON-RPC: `check_package`, `check_huggingface_model`, `check_mcp_server`, `diff_versions`, and `scan_manifest_file`.
+
+---
+
 ## GitHub Actions Integration
 
 Use the composite action directly in your workflow:

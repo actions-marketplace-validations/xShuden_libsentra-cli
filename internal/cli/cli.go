@@ -18,6 +18,7 @@ import (
 
 	"github.com/xShuden/libsentra-cli/internal/api"
 	"github.com/xShuden/libsentra-cli/internal/discover"
+	"github.com/xShuden/libsentra-cli/internal/mcp"
 	"github.com/xShuden/libsentra-cli/internal/output"
 	"github.com/xShuden/libsentra-cli/internal/policy"
 )
@@ -249,6 +250,8 @@ func dispatch(ctx context.Context, opts *runtimeOpts, sub string, args []string,
 		return runWatchlist(ctx, opts, args, factory)
 	case "guard":
 		return runGuard(ctx, opts, args, factory)
+	case "mcp":
+		return runMCP(opts, args, factory)
 	default:
 		printUsage(opts.stderr)
 		return errUsage
@@ -1000,6 +1003,7 @@ Commands:
   guard [--] <cmd> [args...]        Pre-install malware gate for npm, npx, pip, uv, uvx, go, cargo, gem, composer, dart, brew
   guard init [zsh|bash|fish]        Print workstation shell wrapper functions (--system for MDM)
   guard doctor                      Check guard API entitlement, MDM lock, and shell hooks
+  mcp                               Run stdio MCP server for Claude Code, Cursor, Windsurf, and Codex
   auth <login|status|logout>        Authenticate and verify API quota/plan
   version                           Print version information
 
@@ -1020,4 +1024,29 @@ Exit Codes:
   2  Invalid usage or arguments
   3  Policy gate failed (--fail-on / --fail-on-escalation)
   4  Authentication, plan permission, or daily quota error`)
+}
+
+func runMCP(opts *runtimeOpts, args []string, factory clientFactory) error {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(opts.stderr)
+	apiFlag, keyFlag, failFlag, fmtFlag, outFlag := attachCommonFlags(fs, opts)
+	if err := fs.Parse(args); err != nil {
+		return errUsage
+	}
+	if err := applyCommonFlags(opts, apiFlag, keyFlag, failFlag, fmtFlag, outFlag, factory); err != nil {
+		return err
+	}
+	if err := requireKey(opts); err != nil {
+		return err
+	}
+	cwd, _ := os.Getwd()
+	srv := &mcp.Server{
+		Client:             opts.client,
+		BaseURL:            opts.apiURL,
+		Version:            opts.build.Version,
+		WorkspaceRoot:      cwd,
+		AllowExternalPaths: opts.allowExternalPaths,
+	}
+	// Long-lived MCP stdio sessions run without the 5-minute single-command CLI deadline.
+	return srv.Serve(context.Background(), opts.stdin, opts.stdout)
 }
