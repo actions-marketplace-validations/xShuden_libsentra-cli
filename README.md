@@ -150,6 +150,12 @@ Tools exposed over stdio JSON-RPC: `check_package`, `check_huggingface_model`, `
 
 ---
 
+## GitHub App (Zero-Config PR Guard)
+
+Install **[LibSentra Supply Chain Guard](https://github.com/apps/libsentra-supply-chain-guard)** directly on any repository for automatic Pull Request Check Runs and sticky Unified Risk Scorecard comments with zero workflow YAML required.
+
+---
+
 ## GitHub Actions Integration
 
 Use the composite action directly in your workflow:
