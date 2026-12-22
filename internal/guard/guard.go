@@ -237,6 +237,17 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 				details = "blocked unanalyzed package under --strict (queued)"
 			}
 		}
+		if res.Campaign != nil && res.Campaign.ClusterID != "" && res.Campaign.TotalRelatedCount > 0 {
+			campURL := strings.TrimRight(opts.ReportBaseURL, "/") + "/campaigns/" + res.Campaign.ClusterID
+			campNote := fmt.Sprintf("campaign %s (%d related packages: %s)", res.Campaign.ClusterID, res.Campaign.TotalRelatedCount, campURL)
+			if details != "" {
+				details += " | " + campNote
+			} else {
+				details = campNote
+			}
+			fmt.Fprintf(stderr, "libsentra guard: WARNING — %s is linked to active campaign %s (%d related packages): %s\n",
+				purlStr, res.Campaign.ClusterID, res.Campaign.TotalRelatedCount, campURL)
+		}
 		rows = append(rows, CheckRow{
 			Target:  purlStr,
 			Verdict: verdictName,
