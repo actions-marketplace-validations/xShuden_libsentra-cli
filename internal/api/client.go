@@ -347,12 +347,38 @@ type PackageReport struct {
 	Scorecard      *PackageScorecard `json:"scorecard,omitempty"`
 }
 
+// CampaignIndicator identifies one normalized pivot shared across related packages.
+type CampaignIndicator struct {
+	Type  string `json:"type"`
+	Value string `json:"value"`
+}
+
+// RelatedCampaignPackage describes one correlated malicious or suspicious release.
+type RelatedCampaignPackage struct {
+	PURL             string              `json:"purl"`
+	Ecosystem        string              `json:"ecosystem"`
+	Verdict          string              `json:"verdict"`
+	GeneratedAt      time.Time           `json:"generated_at"`
+	SharedIndicators []CampaignIndicator `json:"shared_indicators,omitempty"`
+	MatchScore       int                 `json:"match_score,omitempty"`
+}
+
+// CampaignCluster groups packages sharing high-signal threat indicators.
+type CampaignCluster struct {
+	ClusterID         string                   `json:"cluster_id"`
+	IndicatorCount    int                      `json:"indicator_count"`
+	Indicators        []CampaignIndicator      `json:"indicators,omitempty"`
+	RelatedPackages   []RelatedCampaignPackage `json:"related_packages,omitempty"`
+	TotalRelatedCount int                      `json:"total_related_count"`
+}
+
 // LookupResult models GET /api/v1/lookup and POST /api/v1/scans.
 type LookupResult struct {
-	Status           string         `json:"status"`
-	PURL             string         `json:"purl"`
-	QueuedForBacklog bool           `json:"queued_for_backlog,omitempty"`
-	Report           *PackageReport `json:"report,omitempty"`
+	Status           string           `json:"status"`
+	PURL             string           `json:"purl"`
+	QueuedForBacklog bool             `json:"queued_for_backlog,omitempty"`
+	Report           *PackageReport   `json:"report,omitempty"`
+	Campaign         *CampaignCluster `json:"campaign,omitempty"`
 }
 
 // DependencyFinding models a finding summary within a batch manifest report.
@@ -364,23 +390,25 @@ type DependencyFinding struct {
 
 // DependencyResult models one dependency row returned by POST /api/v1/batch/manifest.
 type DependencyResult struct {
-	PURL             string              `json:"purl"`
-	Ecosystem        string              `json:"ecosystem"`
-	Status           string              `json:"status"`
-	QueuedForBacklog bool                `json:"queued_for_backlog,omitempty"`
-	ReportID         string              `json:"report_id,omitempty"`
-	Verdict          string              `json:"verdict,omitempty"`
-	Coverage         string              `json:"coverage,omitempty"`
-	ConfidenceBand   string              `json:"confidence_band,omitempty"`
-	PolicyDecision   string              `json:"policy_decision,omitempty"`
-	ArchiveSHA256    string              `json:"archive_sha256,omitempty"`
-	ExpectedSHA256   string              `json:"expected_sha256,omitempty"`
-	HashStatus       string              `json:"hash_status,omitempty"`
-	SupplyChainTags  []string            `json:"supply_chain_tags,omitempty"`
-	OverallScore     int                 `json:"overall_score,omitempty"`
-	RiskGrade        string              `json:"risk_grade,omitempty"`
-	EvidenceCount    int                 `json:"evidence_count"`
-	Findings         []DependencyFinding `json:"findings,omitempty"`
+	PURL                 string              `json:"purl"`
+	Ecosystem            string              `json:"ecosystem"`
+	Status               string              `json:"status"`
+	QueuedForBacklog     bool                `json:"queued_for_backlog,omitempty"`
+	ReportID             string              `json:"report_id,omitempty"`
+	Verdict              string              `json:"verdict,omitempty"`
+	Coverage             string              `json:"coverage,omitempty"`
+	ConfidenceBand       string              `json:"confidence_band,omitempty"`
+	PolicyDecision       string              `json:"policy_decision,omitempty"`
+	ArchiveSHA256        string              `json:"archive_sha256,omitempty"`
+	ExpectedSHA256       string              `json:"expected_sha256,omitempty"`
+	HashStatus           string              `json:"hash_status,omitempty"`
+	SupplyChainTags      []string            `json:"supply_chain_tags,omitempty"`
+	OverallScore         int                 `json:"overall_score,omitempty"`
+	RiskGrade            string              `json:"risk_grade,omitempty"`
+	CampaignID           string              `json:"campaign_id,omitempty"`
+	CampaignRelatedCount int                 `json:"campaign_related_count,omitempty"`
+	EvidenceCount        int                 `json:"evidence_count"`
+	Findings             []DependencyFinding `json:"findings,omitempty"`
 }
 
 // BatchSummary models the summary object returned by POST /api/v1/batch/manifest.

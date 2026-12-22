@@ -451,7 +451,7 @@ func runLookup(ctx context.Context, opts *runtimeOpts, args []string, factory cl
 		return err
 	}
 	if err := emitToOutput(opts, func(w io.Writer) error {
-		return output.RenderPackageReport(w, res.Status, res.PURL, res.QueuedForBacklog, res.Report, opts.format, meta.Body, meta.RateLimit)
+		return output.RenderPackageReportWithCampaign(w, res.Status, res.PURL, res.QueuedForBacklog, res.Report, res.Campaign, opts.format, meta.Body, meta.RateLimit)
 	}); err != nil {
 		return err
 	}

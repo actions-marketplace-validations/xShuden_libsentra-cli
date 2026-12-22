@@ -38,5 +38,22 @@ func RenderPRComment(items []BatchReportItem) string {
 			body.WriteString(row + "\n")
 		}
 	}
+	var campaignRows []string
+	seenCamp := make(map[string]bool)
+	for _, item := range items {
+		for _, dep := range item.Result.Dependencies {
+			if dep.CampaignID != "" && dep.CampaignRelatedCount > 0 && !seenCamp[dep.CampaignID] {
+				seenCamp[dep.CampaignID] = true
+				campaignRows = append(campaignRows, fmt.Sprintf("- **%s**: `%s` shares threat indicators with **%d** related package(s) — https://libsentra.com/campaigns/%s",
+					escapeMD(dep.CampaignID), escapeMD(dep.PURL), dep.CampaignRelatedCount, escapeMD(dep.CampaignID)))
+			}
+		}
+	}
+	if len(campaignRows) > 0 {
+		body.WriteString("\n#### Active Campaign Correlation\n")
+		for _, row := range campaignRows {
+			body.WriteString(row + "\n")
+		}
+	}
 	return body.String()
 }

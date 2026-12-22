@@ -424,6 +424,11 @@ func RenderAccountProfile(w io.Writer, prof api.AccountProfile, format Format, r
 
 // RenderPackageReport renders a lookup or single scan report.
 func RenderPackageReport(w io.Writer, status, purl string, queued bool, rep *api.PackageReport, format Format, raw []byte, rl api.RateLimit) error {
+	return RenderPackageReportWithCampaign(w, status, purl, queued, rep, nil, format, raw, rl)
+}
+
+// RenderPackageReportWithCampaign renders a lookup or single scan report including optional campaign correlation.
+func RenderPackageReportWithCampaign(w io.Writer, status, purl string, queued bool, rep *api.PackageReport, camp *api.CampaignCluster, format Format, raw []byte, rl api.RateLimit) error {
 	if format == FormatJSON {
 		return WriteRawJSON(w, raw)
 	}
@@ -458,6 +463,10 @@ func RenderPackageReport(w io.Writer, status, purl string, queued bool, rep *api
 			fmt.Fprintf(w, "- **Scorecard:** %d/100 (Grade `%s`) | Malware=%d, Vuln=%d, License=%d (%s), Health=%d\n",
 				sc.OverallScore, escapeMD(sc.Grade), sc.MalwareScore, sc.VulnScore, sc.LicenseScore, escapeMD(sc.LicenseCategory), sc.HealthScore)
 		}
+		if camp != nil && camp.ClusterID != "" && camp.TotalRelatedCount > 0 {
+			fmt.Fprintf(w, "- **Campaign Cluster:** `%s` (%d related packages) — https://libsentra.com/campaigns/%s\n",
+				escapeMD(camp.ClusterID), camp.TotalRelatedCount, escapeMD(camp.ClusterID))
+		}
 		if len(findings) > 0 {
 			fmt.Fprintln(w, "\n| Severity | Location | Description |")
 			fmt.Fprintln(w, "|---|---|---|")
@@ -486,6 +495,10 @@ func RenderPackageReport(w io.Writer, status, purl string, queued bool, rep *api
 		sc := rep.Scorecard
 		fmt.Fprintf(w, "Scorecard: %d/100 (Grade %s) | Malware=%d Vuln=%d License=%d Health=%d\n",
 			sc.OverallScore, sanitizeTerminal(sc.Grade), sc.MalwareScore, sc.VulnScore, sc.LicenseScore, sc.HealthScore)
+	}
+	if camp != nil && camp.ClusterID != "" && camp.TotalRelatedCount > 0 {
+		fmt.Fprintf(w, "Campaign: %s (%d related packages) -> https://libsentra.com/campaigns/%s\n",
+			sanitizeTerminal(camp.ClusterID), camp.TotalRelatedCount, sanitizeTerminal(camp.ClusterID))
 	}
 	if len(findings) > 0 {
 		fmt.Fprintln(w)
@@ -610,6 +623,9 @@ func RenderBatchReports(w io.Writer, items []BatchReportItem, format Format, rl 
 					if isMismatch {
 						label += " / Hash Mismatch"
 					}
+					if dep.CampaignID != "" && dep.CampaignRelatedCount > 0 {
+						summary += fmt.Sprintf(" (Campaign %s: %d related)", dep.CampaignID, dep.CampaignRelatedCount)
+					}
 					flaggedRows = append(flaggedRows, fmt.Sprintf("| `%s` | `%s` | %s | %s | %s |",
 						escapeMD(item.Path), escapeMD(dep.PURL), escapeMD(label), escapeMD(dep.PolicyDecision), escapeMD(summary)))
 				}
@@ -681,6 +697,9 @@ func RenderBatchReports(w io.Writer, items []BatchReportItem, format Format, rl 
 				badge := HumanVerdict(v)
 				if isMismatch {
 					badge = "Hash Mismatch"
+				}
+				if dep.CampaignID != "" && dep.CampaignRelatedCount > 0 {
+					top += fmt.Sprintf(" [Campaign %s: %d related]", dep.CampaignID, dep.CampaignRelatedCount)
 				}
 				fmt.Fprintf(w, "  [%s] %s (%s): %s\n",
 					sanitizeTerminal(badge), sanitizeTerminal(dep.PURL), sanitizeTerminal(item.Path), sanitizeTerminal(top))
