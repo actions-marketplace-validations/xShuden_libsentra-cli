@@ -41,9 +41,11 @@ type BuildInfo struct {
 }
 
 type projectConfig struct {
-	FailOn       string   `json:"fail_on,omitempty"`
-	ExcludePaths []string `json:"exclude_paths,omitempty"`
-	IgnorePURLs  []string `json:"ignore_purls,omitempty"`
+	FailOn             string   `json:"fail_on,omitempty"`
+	ExcludePaths       []string `json:"exclude_paths,omitempty"`
+	IgnorePURLs        []string `json:"ignore_purls,omitempty"`
+	MinReleaseAgeHours int      `json:"min_release_age_hours,omitempty"`
+	NoScripts          bool     `json:"no_scripts,omitempty"`
 }
 
 type runtimeOpts struct {

@@ -22,6 +22,7 @@ type Target struct {
 	IsCask           bool
 	IsEphemeralExec  bool
 	IsMCPOrAgent     bool
+	IsDirectURL      bool
 }
 
 // ParseResult describes the parsed package manager invocation.
@@ -137,11 +138,24 @@ func parseNodeManager(bin string, args []string) ParseResult {
 }
 
 func parseNPMSpec(spec string) (Target, bool) {
-	if isLocalOrURLSpec(spec) {
+	trimmed := strings.TrimSpace(spec)
+	if isLocalPathSpec(trimmed) {
 		return Target{}, false
 	}
+	if isRemoteURLOrGitSpec(trimmed) {
+		return Target{Ecosystem: "npm", Name: trimmed, RawSpec: spec, IsDirectURL: true}, true
+	}
+	// Resolve npm alias specs: "alias@npm:realpkg@1.2.3" or "npm:realpkg@1.2.3" (#42).
+	rest := trimmed
+	if idx := strings.Index(strings.ToLower(rest), "@npm:"); idx > 0 {
+		rest = strings.TrimSpace(rest[idx+len("@npm:"):])
+	} else if strings.HasPrefix(strings.ToLower(rest), "npm:") {
+		rest = strings.TrimSpace(rest[len("npm:"):])
+	}
+	if isRemoteURLOrGitSpec(rest) {
+		return Target{Ecosystem: "npm", Name: rest, RawSpec: spec, IsDirectURL: true}, true
+	}
 	t := Target{Ecosystem: "npm", RawSpec: spec}
-	rest := spec
 	if strings.HasPrefix(rest, "@") {
 		slash := strings.IndexByte(rest, '/')
 		if slash <= 1 || slash+1 >= len(rest) {
@@ -211,17 +225,25 @@ func parsePip(bin string, args []string) ParseResult {
 }
 
 func parsePyPISpec(spec string) (Target, bool) {
-	if isLocalOrURLSpec(spec) {
+	trimmed := strings.TrimSpace(spec)
+	if isLocalPathSpec(trimmed) {
 		return Target{}, false
 	}
+	if isRemoteURLOrGitSpec(trimmed) {
+		return Target{Ecosystem: "pypi", Name: trimmed, RawSpec: spec, IsDirectURL: true}, true
+	}
 	// Strip environment markers (; python_version < ...) and extras ([socks])
-	base := spec
+	base := trimmed
 	if semi := strings.IndexByte(base, ';'); semi >= 0 {
 		base = base[:semi]
 	}
 	base = strings.TrimSpace(base)
 	if base == "" {
 		return Target{}, false
+	}
+	// PEP 508 direct URL reference: "pkg @ https://example.com/pkg.whl" (#42).
+	if _, rhs, hasAt := strings.Cut(base, " @ "); hasAt && isRemoteURLOrGitSpec(strings.TrimSpace(rhs)) {
+		return Target{Ecosystem: "pypi", Name: base, RawSpec: spec, IsDirectURL: true}, true
 	}
 	t := Target{Ecosystem: "pypi", RawSpec: spec}
 
@@ -709,16 +731,28 @@ func consumePositionalArgs(args []string, skipValueFlags map[string]bool) []stri
 	return out
 }
 
-func isLocalOrURLSpec(spec string) bool {
+func isLocalPathSpec(spec string) bool {
 	s := strings.TrimSpace(spec)
-	lower := strings.ToLower(s)
 	return s == "" ||
 		s == "." ||
 		strings.HasPrefix(s, "./") ||
 		strings.HasPrefix(s, "../") ||
 		strings.HasPrefix(s, "/") ||
-		strings.Contains(lower, "://") ||
-		strings.HasPrefix(lower, "git+")
+		strings.HasPrefix(strings.ToLower(s), "file:")
+}
+
+func isRemoteURLOrGitSpec(spec string) bool {
+	s := strings.TrimSpace(spec)
+	lower := strings.ToLower(s)
+	return strings.Contains(lower, "://") ||
+		strings.HasPrefix(lower, "git+") ||
+		strings.HasPrefix(lower, "github:") ||
+		strings.HasPrefix(lower, "gitlab:") ||
+		strings.HasPrefix(lower, "bitbucket:")
+}
+
+func isLocalOrURLSpec(spec string) bool {
+	return isLocalPathSpec(spec) || isRemoteURLOrGitSpec(spec)
 }
 
 func isPinnedExactVersion(v string) bool {
