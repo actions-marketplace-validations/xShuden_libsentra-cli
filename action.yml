@@ -42,9 +42,9 @@ inputs:
     required: false
     default: ${{ github.token }}
   version:
-    description: "libsentra CLI release tag (e.g. v0.2.1) or latest"
+    description: "libsentra CLI release tag (e.g. v0.4.0) or latest"
     required: false
-    default: "v0.2.1"
+    default: "v0.4.0"
   verify-signature:
     description: "Verify Cosign keyless bundle when available: auto (default), true (strict), or false"
     required: false

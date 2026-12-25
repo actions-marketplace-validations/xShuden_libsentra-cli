@@ -189,7 +189,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Scan dependencies & workflows with LibSentra
-        uses: xShuden/libsentra-cli@v0.2.1
+        uses: xShuden/libsentra-cli@v0.4.0
         with:
           api-key: ${{ secrets.LIBSENTRA_API_KEY }}
           path: "."
@@ -224,7 +224,7 @@ Scan modified dependency manifests and lockfiles before committing with [pre-com
 ```yaml
 repos:
   - repo: https://github.com/xShuden/libsentra-cli
-    rev: v0.2.1
+    rev: v0.4.0
     hooks:
       - id: libsentra-scan
 ```

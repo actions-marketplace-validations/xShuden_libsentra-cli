@@ -16,7 +16,7 @@ fi
 
 INSTALL_DIR="/usr/local/bin"
 LIBSENTRA_INSTALL_DIR="$INSTALL_DIR"
-LIBSENTRA_CLI_REF="${LIBSENTRA_CLI_REF:-v0.2.1}"
+LIBSENTRA_CLI_REF="${LIBSENTRA_CLI_REF:-v0.4.0}"
 export LIBSENTRA_INSTALL_DIR
 
 # SAST #3: download install.sh from a pinned release tag (never floating main) and optionally verify SHA-256.
