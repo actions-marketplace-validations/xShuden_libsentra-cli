@@ -7,7 +7,14 @@ if [ "$#" -lt 1 ]; then
 fi
 
 TAG="$1"
+case "${TAG}" in
+  v[0-9]*.[0-9]*.[0-9]*) ;;
+  *) echo "error: invalid release tag ${TAG} (expected vX.Y.Z)" >&2; exit 2 ;;
+esac
 VERSION="${TAG#v}"
+case "${VERSION}" in
+  *[!0-9.]*) echo "error: invalid numeric version ${VERSION}" >&2; exit 2 ;;
+esac
 OUT_PATH="${2:-}"
 BASE_URL="https://github.com/xShuden/libsentra-cli/releases/download/v${VERSION}"
 CHECKSUMS="$(curl -fsSL "${BASE_URL}/checksums.txt")"
@@ -22,10 +29,13 @@ SHA_LINUX_ARM64="$(sha_for libsentra_linux_arm64.tar.gz)"
 SHA_LINUX_AMD64="$(sha_for libsentra_linux_amd64.tar.gz)"
 
 for v in "${SHA_DARWIN_ARM64}" "${SHA_DARWIN_AMD64}" "${SHA_LINUX_ARM64}" "${SHA_LINUX_AMD64}"; do
-  if [ -z "$v" ]; then
-    echo "error: missing expected archive checksum in checksums.txt for v${VERSION}" >&2
+  if [ -z "$v" ] || [ "${#v}" -ne 64 ]; then
+    echo "error: invalid or missing 64-hex archive checksum in checksums.txt for v${VERSION}" >&2
     exit 1
   fi
+  case "$v" in
+    *[!0-9a-f]*) echo "error: non-hex characters in checksum: $v" >&2; exit 1 ;;
+  esac
 done
 
 FORMULA="$(cat <<EOF

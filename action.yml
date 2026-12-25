@@ -118,10 +118,14 @@ runs:
             elif [ "${VERIFY_SIGNATURE}" = "true" ]; then
               echo "verify-signature=true requires cosign in PATH" >&2
               exit 1
+            else
+              echo "::warning::Cosign not found in PATH; skipping Sigstore signature verification under verify-signature=auto (set verify-signature=true with sigstore/cosign-installer for strict enforcement)."
             fi
           elif [ "${VERIFY_SIGNATURE}" = "true" ]; then
             echo "checksums.txt.sigstore.json not found for version ${LIBSENTRA_VERSION}" >&2
             exit 1
+          else
+            echo "::warning::checksums.txt.sigstore.json unavailable for ${LIBSENTRA_VERSION}; skipping Sigstore verification under verify-signature=auto."
           fi
         fi
 
