@@ -13,9 +13,10 @@ import (
 type Threshold string
 
 const (
-	ThresholdMalicious  Threshold = "malicious"
-	ThresholdSuspicious Threshold = "suspicious"
-	ThresholdNone       Threshold = "none"
+	ThresholdMalicious    Threshold = "malicious"
+	ThresholdSuspicious   Threshold = "suspicious"
+	ThresholdInconclusive Threshold = "inconclusive"
+	ThresholdNone         Threshold = "none"
 )
 
 // ParseThreshold normalizes and validates a --fail-on value.
@@ -25,10 +26,12 @@ func ParseThreshold(raw string) (Threshold, error) {
 		return ThresholdMalicious, nil
 	case "suspicious":
 		return ThresholdSuspicious, nil
+	case "inconclusive":
+		return ThresholdInconclusive, nil
 	case "none":
 		return ThresholdNone, nil
 	default:
-		return "", fmt.Errorf("invalid fail-on threshold %q (expected malicious, suspicious, or none)", raw)
+		return "", fmt.Errorf("invalid fail-on threshold %q (expected malicious, suspicious, inconclusive, or none)", raw)
 	}
 }
 
@@ -68,8 +71,11 @@ func CheckPackageReport(rep *api.PackageReport, threshold Threshold, ignore Igno
 
 // CheckLookup reports whether a lookup response violates threshold.
 func CheckLookup(res api.LookupResult, threshold Threshold, ignore IgnoreSet) bool {
-	if threshold == ThresholdNone || ignore.Contains(res.PURL) || res.Report == nil {
+	if threshold == ThresholdNone || ignore.Contains(res.PURL) {
 		return false
+	}
+	if res.Report == nil {
+		return threshold == ThresholdInconclusive
 	}
 	return exceedsVerdict(res.Report.Verdict, threshold)
 }
@@ -182,8 +188,11 @@ func CheckSARIF(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
 
 // CheckCycloneDX evaluates a raw CycloneDX 1.6 JSON payload against threshold.
 func CheckCycloneDX(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
-	if threshold == ThresholdNone || len(raw) == 0 {
+	if threshold == ThresholdNone {
 		return false
+	}
+	if len(raw) == 0 {
+		return true
 	}
 	var doc struct {
 		Components []struct {
@@ -204,7 +213,7 @@ func CheckCycloneDX(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
 		} `json:"vulnerabilities"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return false
+		return true
 	}
 
 	var hasMalicious, hasSuspicious bool
@@ -262,8 +271,11 @@ func CheckCycloneDX(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
 
 // CheckSTIX evaluates a raw STIX 2.1 bundle JSON payload against threshold.
 func CheckSTIX(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
-	if threshold == ThresholdNone || len(raw) == 0 {
+	if threshold == ThresholdNone {
 		return false
+	}
+	if len(raw) == 0 {
+		return true
 	}
 	var bundle struct {
 		Objects []struct {
@@ -275,7 +287,7 @@ func CheckSTIX(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
 		} `json:"objects"`
 	}
 	if err := json.Unmarshal(raw, &bundle); err != nil {
-		return false
+		return true
 	}
 
 	var (
@@ -332,8 +344,11 @@ func CheckSTIX(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
 
 // CheckSPDX3 evaluates a raw SPDX 3.0.1 JSON-LD payload against threshold.
 func CheckSPDX3(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
-	if threshold == ThresholdNone || len(raw) == 0 {
+	if threshold == ThresholdNone {
 		return false
+	}
+	if len(raw) == 0 {
+		return true
 	}
 	var doc struct {
 		Graph []struct {
@@ -345,7 +360,7 @@ func CheckSPDX3(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
 		} `json:"@graph"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return false
+		return true
 	}
 
 	elemToPURL := make(map[string]string)
@@ -392,8 +407,11 @@ func CheckSPDX3(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
 
 // CheckOpenVEX evaluates a raw OpenVEX v0.2.0 JSON document against threshold.
 func CheckOpenVEX(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
-	if threshold == ThresholdNone || len(raw) == 0 {
+	if threshold == ThresholdNone {
 		return false
+	}
+	if len(raw) == 0 {
+		return true
 	}
 	var doc struct {
 		Statements []struct {
@@ -405,7 +423,7 @@ func CheckOpenVEX(raw []byte, threshold Threshold, ignore IgnoreSet) bool {
 		} `json:"statements"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return false
+		return true
 	}
 
 	var hasMalicious, hasSuspicious bool
@@ -449,6 +467,8 @@ func exceedsVerdict(v string, threshold Threshold) bool {
 		return norm == "MALICIOUS"
 	case ThresholdSuspicious:
 		return norm == "MALICIOUS" || norm == "SUSPICIOUS"
+	case ThresholdInconclusive:
+		return norm == "" || norm == "MALICIOUS" || norm == "SUSPICIOUS" || norm == "INCONCLUSIVE" || norm == "ERROR"
 	default:
 		return false
 	}

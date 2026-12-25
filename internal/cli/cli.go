@@ -146,7 +146,13 @@ func runWithFactory(argv []string, build BuildInfo, stdin io.Reader, stdout, std
 		return ExitUsage
 	}
 
-	failRaw := firstNonEmpty(*flagFailOn, os.Getenv("LIBSENTRA_FAIL_ON"), proj.FailOn, string(policy.ThresholdMalicious))
+	// SAST #6: Do not allow untrusted repository .libsentra.json to silently disable or downgrade fail_on.
+	// Only permit repo fail_on if it is strictly stricter than the default MALICIOUS threshold (i.e. suspicious).
+	repoFailOn := ""
+	if strings.EqualFold(strings.TrimSpace(proj.FailOn), string(policy.ThresholdSuspicious)) {
+		repoFailOn = strings.TrimSpace(proj.FailOn)
+	}
+	failRaw := firstNonEmpty(*flagFailOn, os.Getenv("LIBSENTRA_FAIL_ON"), repoFailOn, string(policy.ThresholdMalicious))
 	threshold, err := policy.ParseThreshold(failRaw)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
