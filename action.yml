@@ -60,7 +60,7 @@ inputs:
   ignore-repo-config:
     description: "Ignore repository .libsentra.json exclude_paths/ignore_purls in untrusted fork-PR policy gates (true/false)"
     required: false
-    default: "false"
+    default: "true"
 
 outputs:
   exit-code:
