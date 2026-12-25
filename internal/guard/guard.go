@@ -260,7 +260,18 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 		for _, mf := range parsed.ManifestFiles {
 			mRows, mMal, mSusp, mUnk, mErr := inspectManifestFile(ctx, client, mf, opts)
 			if mErr != nil {
-				fmt.Fprintf(stderr, "libsentra guard: skipping manifest %q: %v\n", mf, mErr)
+				hasUnknown = true
+				act := "WARN"
+				if opts.Strict {
+					act = "BLOCK"
+				}
+				rows = append(rows, CheckRow{
+					Target:  mf,
+					Verdict: "MANIFEST_ERROR",
+					Action:  act,
+					Details: mErr.Error(),
+				})
+				fmt.Fprintf(stderr, "libsentra guard: manifest check error %q: %v\n", mf, mErr)
 				continue
 			}
 			rows = append(rows, mRows...)
@@ -327,8 +338,11 @@ func inspectManifestFile(ctx context.Context, client LookupProvider, path string
 		}
 		return nil, false, false, false, err
 	}
-	if info.IsDir() || info.Size() == 0 || info.Size() > api.MaxManifestBytes {
+	if info.IsDir() || info.Size() == 0 {
 		return nil, false, false, false, nil
+	}
+	if info.Size() > api.MaxManifestBytes {
+		return nil, false, false, false, fmt.Errorf("manifest exceeds max size (%d bytes)", api.MaxManifestBytes)
 	}
 	body, err := os.ReadFile(path)
 	if err != nil {
@@ -396,6 +410,22 @@ func confirmPrompt(r io.Reader) bool {
 	return ans == "y" || ans == "yes"
 }
 
+func scrubGuardEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, hasEq := strings.Cut(entry, "=")
+		if !hasEq {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(key)) {
+		case "LIBSENTRA_API_KEY", "LIBSENTRA_GUARD_WEBHOOK_URL", "LIBSENTRA_KEY":
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 func defaultExec(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	binPath, err := exec.LookPath(argv[0])
 	if err != nil {
@@ -405,7 +435,7 @@ func defaultExec(ctx context.Context, argv []string, stdin io.Reader, stdout, st
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	cmd.Env = append(os.Environ(), "LIBSENTRA_GUARD_BYPASS=1")
+	cmd.Env = append(scrubGuardEnv(os.Environ()), "LIBSENTRA_GUARD_BYPASS=1")
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {

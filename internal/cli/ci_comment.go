@@ -178,7 +178,12 @@ func upsertGitHubPRComment(ctx context.Context, apiBase, token, repo string, prN
 	if err != nil {
 		return err
 	}
-	cli := &http.Client{Timeout: 10 * time.Second}
+	cli := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	listURL := fmt.Sprintf("%s/repos/%s/issues/%d/comments?per_page=100", base, strings.Trim(repo, "/"), prNumber)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
 	if err != nil {
@@ -242,7 +247,12 @@ func upsertGitLabMRNote(ctx context.Context, apiBase, token, project string, mrI
 	if err != nil {
 		return err
 	}
-	cli := &http.Client{Timeout: 10 * time.Second}
+	cli := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	escapedProj := url.PathEscape(project)
 	listURL := fmt.Sprintf("%s/projects/%s/merge_requests/%d/notes?per_page=100", base, escapedProj, mrIID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
