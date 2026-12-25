@@ -83,8 +83,9 @@ libsentra scan-image --format sarif --out image.sarif ./image.tar
 libsentra sbom snapshots
 libsentra sbom alerts --fail-on malicious
 
-# Fail CI on suspicious or malicious verdicts
+# Fail CI on suspicious, malicious, or inconclusive verdicts
 libsentra scan --fail-on suspicious requirements.txt
+libsentra scan --fail-on inconclusive requirements.txt
 
 # Check a single package PURL (returns verdict and Unified Risk Scorecard A-F)
 libsentra scan pkg:npm/lodash@4.17.21
@@ -124,10 +125,16 @@ Vet packages on developer laptops and CI runners **before** `npm`, `pnpm`, `yarn
 # Automatic shell protection (add to ~/.zshrc or ~/.bashrc)
 eval "$(libsentra guard init zsh)"
 
-# Strict corporate / MDM mode: block suspicious, unanalyzed, and unofficial Homebrew taps automatically
+# Strict corporate / MDM mode: block suspicious, unanalyzed, direct URLs, and unofficial Homebrew taps
 libsentra guard --strict -- npm install some-package
 libsentra guard --strict -- brew install custom/tap/tool
+
+# Zero-day release-age cooldown (quarantine releases newer than 24h) + zero lifecycle script execution
+libsentra guard --min-release-age 24h --no-scripts -- npm install express
+libsentra guard --min-release-age 48h --no-scripts -- pip install requests
 ```
+
+You can also enforce guard cooldown and safe-install defaults via environment variables (`LIBSENTRA_GUARD_MIN_RELEASE_AGE_HOURS=24`, `LIBSENTRA_GUARD_NO_SCRIPTS=1`) or project `.libsentra.json` (`"min_release_age_hours": 24, "no_scripts": true`). `libsentra guard` resolves `npm:` aliases (`alias@npm:realpkg@1.0.0`), flags direct remote URL/git installs as `DIRECT_URL_UNVETTED`, and strips `LIBSENTRA_API_KEY` and `LIBSENTRA_GUARD_WEBHOOK_URL` from child package manager environments.
 
 ---
 
