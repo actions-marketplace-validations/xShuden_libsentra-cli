@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -421,19 +420,18 @@ func TestResolverAndGuardExecution(t *testing.T) {
 		}
 	})
 
-	t.Run("free tier account rejected with 403 without running package manager", func(t *testing.T) {
+	t.Run("free tier account allowed within daily quota", func(t *testing.T) {
 		freeProv := &stubProvider{plan: "free"}
 		called := false
-		_, err := Run(context.Background(), []string{"brew", "install", "jq"}, freeProv, Options{
+		code, err := Run(context.Background(), []string{"brew", "install", "jq"}, freeProv, Options{
 			Resolver: res,
 			ExecFn: func(_ context.Context, _ []string, _ io.Reader, _, _ io.Writer) (int, error) {
 				called = true
 				return 0, nil
 			},
 		}, strings.NewReader(""), io.Discard, io.Discard)
-		var apiErr *api.APIError
-		if !errors.As(err, &apiErr) || apiErr.StatusCode != 403 || called {
-			t.Fatalf("expected 403 APIError for free plan without exec, got err=%v called=%v", err, called)
+		if err != nil || code != ExitOK || !called {
+			t.Fatalf("expected free tier account to be allowed on guard, got code=%d err=%v called=%v", code, err, called)
 		}
 	})
 

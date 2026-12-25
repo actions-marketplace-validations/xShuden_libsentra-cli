@@ -125,7 +125,7 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 	}
 
 	if client == nil {
-		return ExitError, errors.New("LibSentra API client required for libsentra guard (Starter plan or higher)")
+		return ExitError, errors.New("LibSentra API client required for libsentra guard (sign up free at https://libsentra.com/account)")
 	}
 	prof, _, mErr := client.Me(ctx)
 	if mErr != nil {
@@ -134,7 +134,7 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 	if !planAllowsGuard(prof.Plan) {
 		return ExitError, &api.APIError{
 			StatusCode: 403,
-			Message:    "Workstation install guard requires Starter plan or higher (upgrade at https://libsentra.com/account)",
+			Message:    "Workstation install guard requires a valid LibSentra account (sign up free at https://libsentra.com/account)",
 		}
 	}
 
@@ -429,7 +429,7 @@ func injectNoScriptsArgs(manager string, argv []string) []string {
 
 func planAllowsGuard(plan string) bool {
 	switch strings.ToLower(strings.TrimSpace(plan)) {
-	case "paid_1", "paid_2", "paid_3", "starter", "pro", "enterprise":
+	case "free", "paid_1", "paid_2", "paid_3", "starter", "pro", "enterprise":
 		return true
 	default:
 		return false

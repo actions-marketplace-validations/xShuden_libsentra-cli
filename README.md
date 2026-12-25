@@ -117,7 +117,7 @@ eval "$(libsentra guard init zsh)"   # wraps npm, pnpm, yarn, bun, pip, uv, carg
 
 ## Workstation Install Guard (`libsentra guard`)
 
-> Requires a **Starter plan (`paid_1`) or higher**. Enterprise deployments needing centralized JFrog Artifactory / Sonatype Nexus blocking should combine this with the **LibSentra Universal Registry Proxy Firewall** (Enterprise plan).
+> Included on the **Free plan** (within your 50 lookups/day quota) and all paid plans. Upgrade to **Starter+** for high daily quotas, CI/CD SARIF/SBOM gates, and team seats, or combine with the **LibSentra Universal Registry Proxy Firewall** (Enterprise plan) for centralized JFrog Artifactory / Sonatype Nexus blocking.
 
 Vet packages on developer laptops and CI runners **before** `npm`, `pnpm`, `yarn`, `bun`, `pip`, `pip3`, `uv`, `go`, `cargo`, `gem`, `composer`, `dart`, or `brew` downloads archives or triggers `postinstall` / `setup.py` / formula scripts:
 
