@@ -107,6 +107,8 @@ libsentra watchlist add npm express https://hooks.example.com/libsentra
 libsentra watchlist alerts
 
 # Protect workstation installs before packages download or run install scripts
+libsentra setup                      # one-command shell guard hooks + Cursor/Windsurf/Claude MCP setup
+libsentra audit                      # read-only workstation scorecard (MCP, AI Skills, IDE extensions, Guard)
 libsentra guard npm install lodash
 libsentra guard pip install requests
 libsentra guard brew install jq
