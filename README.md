@@ -83,8 +83,9 @@ libsentra scan-image --format sarif --out image.sarif ./image.tar
 libsentra sbom snapshots
 libsentra sbom alerts --fail-on malicious
 
-# Fail CI on suspicious or malicious verdicts
+# Fail CI on suspicious, malicious, or inconclusive verdicts
 libsentra scan --fail-on suspicious requirements.txt
+libsentra scan --fail-on inconclusive requirements.txt
 
 # Check a single package PURL (returns verdict and Unified Risk Scorecard A-F)
 libsentra scan pkg:npm/lodash@4.17.21
@@ -106,6 +107,8 @@ libsentra watchlist add npm express https://hooks.example.com/libsentra
 libsentra watchlist alerts
 
 # Protect workstation installs before packages download or run install scripts
+libsentra setup                      # one-command shell guard hooks + Cursor/Windsurf/Claude MCP setup
+libsentra audit                      # read-only workstation scorecard (MCP, AI Skills, IDE extensions, Guard)
 libsentra guard npm install lodash
 libsentra guard pip install requests
 libsentra guard brew install jq
@@ -116,7 +119,7 @@ eval "$(libsentra guard init zsh)"   # wraps npm, pnpm, yarn, bun, pip, uv, carg
 
 ## Workstation Install Guard (`libsentra guard`)
 
-> Requires a **Starter plan (`paid_1`) or higher**. Enterprise deployments needing centralized JFrog Artifactory / Sonatype Nexus blocking should combine this with the **LibSentra Universal Registry Proxy Firewall** (Enterprise plan).
+> Included on the **Free plan** (within your 50 lookups/day quota) and all paid plans. Upgrade to **Starter+** for high daily quotas, CI/CD SARIF/SBOM gates, and team seats, or combine with the **LibSentra Universal Registry Proxy Firewall** (Enterprise plan) for centralized JFrog Artifactory / Sonatype Nexus blocking.
 
 Vet packages on developer laptops and CI runners **before** `npm`, `pnpm`, `yarn`, `bun`, `pip`, `pip3`, `uv`, `go`, `cargo`, `gem`, `composer`, `dart`, or `brew` downloads archives or triggers `postinstall` / `setup.py` / formula scripts:
 
@@ -124,10 +127,16 @@ Vet packages on developer laptops and CI runners **before** `npm`, `pnpm`, `yarn
 # Automatic shell protection (add to ~/.zshrc or ~/.bashrc)
 eval "$(libsentra guard init zsh)"
 
-# Strict corporate / MDM mode: block suspicious, unanalyzed, and unofficial Homebrew taps automatically
+# Strict corporate / MDM mode: block suspicious, unanalyzed, direct URLs, and unofficial Homebrew taps
 libsentra guard --strict -- npm install some-package
 libsentra guard --strict -- brew install custom/tap/tool
+
+# Zero-day release-age cooldown (quarantine releases newer than 24h) + zero lifecycle script execution
+libsentra guard --min-release-age 24h --no-scripts -- npm install express
+libsentra guard --min-release-age 48h --no-scripts -- pip install requests
 ```
+
+You can also enforce guard cooldown and safe-install defaults via environment variables (`LIBSENTRA_GUARD_MIN_RELEASE_AGE_HOURS=24`, `LIBSENTRA_GUARD_NO_SCRIPTS=1`) or project `.libsentra.json` (`"min_release_age_hours": 24, "no_scripts": true`). `libsentra guard` resolves `npm:` aliases (`alias@npm:realpkg@1.0.0`), flags direct remote URL/git installs as `DIRECT_URL_UNVETTED`, and strips `LIBSENTRA_API_KEY` and `LIBSENTRA_GUARD_WEBHOOK_URL` from child package manager environments.
 
 ---
 
@@ -180,7 +189,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Scan dependencies & workflows with LibSentra
-        uses: xShuden/libsentra-cli@v0.2.1
+        uses: xShuden/libsentra-cli@v0.4.0
         with:
           api-key: ${{ secrets.LIBSENTRA_API_KEY }}
           path: "."
@@ -215,7 +224,7 @@ Scan modified dependency manifests and lockfiles before committing with [pre-com
 ```yaml
 repos:
   - repo: https://github.com/xShuden/libsentra-cli
-    rev: v0.2.1
+    rev: v0.4.0
     hooks:
       - id: libsentra-scan
 ```

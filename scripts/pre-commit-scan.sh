@@ -19,8 +19,9 @@ fi
 fail=0
 for f in "$@"; do
   [ -f "$f" ] || continue
-  if ! libsentra scan --fail-on malicious "$f"; then
-    rc=$?
+  rc=0
+  libsentra scan --fail-on malicious "$f" || rc=$?
+  if [ "$rc" -ne 0 ]; then
     fail=$rc
   fi
 done

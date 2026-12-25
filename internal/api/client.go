@@ -336,6 +336,7 @@ type PackageScorecard struct {
 // PackageReport models a package analysis report payload.
 type PackageReport struct {
 	ReportID       string            `json:"report_id,omitempty"`
+	GeneratedAt    *time.Time        `json:"generated_at,omitempty"`
 	PURL           string            `json:"purl,omitempty"`
 	Ecosystem      string            `json:"ecosystem,omitempty"`
 	Verdict        string            `json:"verdict"`
@@ -377,6 +378,7 @@ type LookupResult struct {
 	Status           string           `json:"status"`
 	PURL             string           `json:"purl"`
 	QueuedForBacklog bool             `json:"queued_for_backlog,omitempty"`
+	PublishedAt      *time.Time       `json:"published_at,omitempty"`
 	Report           *PackageReport   `json:"report,omitempty"`
 	Campaign         *CampaignCluster `json:"campaign,omitempty"`
 }

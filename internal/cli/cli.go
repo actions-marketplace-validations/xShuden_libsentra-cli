@@ -41,9 +41,11 @@ type BuildInfo struct {
 }
 
 type projectConfig struct {
-	FailOn       string   `json:"fail_on,omitempty"`
-	ExcludePaths []string `json:"exclude_paths,omitempty"`
-	IgnorePURLs  []string `json:"ignore_purls,omitempty"`
+	FailOn             string   `json:"fail_on,omitempty"`
+	ExcludePaths       []string `json:"exclude_paths,omitempty"`
+	IgnorePURLs        []string `json:"ignore_purls,omitempty"`
+	MinReleaseAgeHours int      `json:"min_release_age_hours,omitempty"`
+	NoScripts          bool     `json:"no_scripts,omitempty"`
 }
 
 type runtimeOpts struct {
@@ -266,6 +268,10 @@ func dispatch(ctx context.Context, opts *runtimeOpts, sub string, args []string,
 		return runWatchlist(ctx, opts, args, factory)
 	case "guard":
 		return runGuard(ctx, opts, args, factory)
+	case "audit":
+		return runAudit(ctx, opts, args, factory)
+	case "setup":
+		return runSetup(ctx, opts, args)
 	case "mcp":
 		return runMCP(opts, args, factory)
 	default:
@@ -1064,6 +1070,8 @@ Commands:
   guard [--] <cmd> [args...]        Pre-install malware gate for npm, npx, pip, uv, uvx, go, cargo, gem, composer, dart, brew
   guard init [zsh|bash|fish]        Print workstation shell wrapper functions (--system for MDM)
   guard doctor                      Check guard API entitlement, MDM lock, and shell hooks
+  audit [--offline] [--json]        Audit local AI MCP configs, Agent Skills, IDE extensions, and Guard readiness (0-100 scorecard)
+  setup [--shell zsh|bash|fish]     One-command workstation setup: install Free shell guard hooks + register read-only MCP server
   mcp                               Run stdio MCP server for Claude Code, Cursor, Windsurf, and Codex
   auth <login|status|logout>        Authenticate and verify API quota/plan
   version                           Print version information

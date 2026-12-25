@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -40,6 +41,9 @@ type Options struct {
 	FailOn              policy.Threshold
 	AllowUnverifiedTaps bool
 	MDMManaged          bool
+	MinReleaseAge       time.Duration
+	NoScripts           bool
+	NowFn               func() time.Time
 	WebhookURL          string
 	ReportBaseURL       string
 	Resolver            *Resolver
@@ -79,6 +83,19 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 	if opts.FailOn == "" {
 		opts.FailOn = policy.ThresholdMalicious
 	}
+	if opts.NowFn == nil {
+		opts.NowFn = time.Now
+	}
+	if opts.MinReleaseAge <= 0 {
+		if rawHrs := strings.TrimSpace(os.Getenv("LIBSENTRA_GUARD_MIN_RELEASE_AGE_HOURS")); rawHrs != "" {
+			if hrs, err := strconv.Atoi(rawHrs); err == nil && hrs > 0 {
+				opts.MinReleaseAge = time.Duration(hrs) * time.Hour
+			}
+		}
+	}
+	if !opts.NoScripts && os.Getenv("LIBSENTRA_GUARD_NO_SCRIPTS") == "1" {
+		opts.NoScripts = true
+	}
 	mdmLocked := opts.MDMManaged || os.Getenv("LIBSENTRA_GUARD_MDM_LOCK") == "1"
 	if mdmLocked {
 		opts.Strict = true
@@ -108,7 +125,7 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 	}
 
 	if client == nil {
-		return ExitError, errors.New("LibSentra API client required for libsentra guard (Starter plan or higher)")
+		return ExitError, errors.New("LibSentra API client required for libsentra guard (sign up free at https://libsentra.com/account)")
 	}
 	prof, _, mErr := client.Me(ctx)
 	if mErr != nil {
@@ -117,19 +134,34 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 	if !planAllowsGuard(prof.Plan) {
 		return ExitError, &api.APIError{
 			StatusCode: 403,
-			Message:    "Workstation install guard requires Starter plan or higher (upgrade at https://libsentra.com/account)",
+			Message:    "Workstation install guard requires a valid LibSentra account (sign up free at https://libsentra.com/account)",
 		}
 	}
 
 	var (
-		rows          []CheckRow
-		hasMalicious  bool
-		hasSuspicious bool
-		hasUnknown    bool
-		hasTapRisk    bool
+		rows           []CheckRow
+		hasMalicious   bool
+		hasSuspicious  bool
+		hasUnknown     bool
+		hasTapRisk     bool
+		hasQuarantined bool
 	)
 
 	for _, t := range parsed.Targets {
+		if t.IsDirectURL {
+			hasSuspicious = true
+			act := "WARN"
+			if opts.Strict || opts.FailOn == policy.ThresholdSuspicious {
+				act = "BLOCK"
+			}
+			rows = append(rows, CheckRow{
+				Target:  t.RawSpec,
+				Verdict: "DIRECT_URL_UNVETTED",
+				Action:  act,
+				Details: "direct remote URL/git spec bypasses registry vetting",
+			})
+			continue
+		}
 		if t.Ecosystem == "homebrew" {
 			hr := opts.Resolver.InspectHomebrew(ctx, t)
 			row := CheckRow{
@@ -237,6 +269,26 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 				details = "blocked unanalyzed package under --strict (queued)"
 			}
 		}
+		if opts.MinReleaseAge > 0 && action != "BLOCK" {
+			var relTS *time.Time
+			if res.PublishedAt != nil && !res.PublishedAt.IsZero() {
+				relTS = res.PublishedAt
+			} else if res.Report != nil && res.Report.GeneratedAt != nil && !res.Report.GeneratedAt.IsZero() {
+				relTS = res.Report.GeneratedAt
+			}
+			now := opts.NowFn().UTC()
+			if relTS == nil {
+				hasQuarantined = true
+				verdictName = "COOLDOWN_QUARANTINE"
+				action = "BLOCK"
+				details = fmt.Sprintf("quarantined by release-age cooldown (publish timestamp unavailable; min age %s)", opts.MinReleaseAge)
+			} else if age := now.Sub(relTS.UTC()); age < opts.MinReleaseAge {
+				hasQuarantined = true
+				verdictName = "COOLDOWN_QUARANTINE"
+				action = "BLOCK"
+				details = fmt.Sprintf("quarantined by release-age cooldown (age %s < min %s)", age.Round(time.Minute), opts.MinReleaseAge)
+			}
+		}
 		if res.Campaign != nil && res.Campaign.ClusterID != "" && res.Campaign.TotalRelatedCount > 0 {
 			campURL := strings.TrimRight(opts.ReportBaseURL, "/") + "/campaigns/" + res.Campaign.ClusterID
 			campNote := fmt.Sprintf("campaign %s (%d related packages: %s)", res.Campaign.ClusterID, res.Campaign.TotalRelatedCount, campURL)
@@ -260,7 +312,18 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 		for _, mf := range parsed.ManifestFiles {
 			mRows, mMal, mSusp, mUnk, mErr := inspectManifestFile(ctx, client, mf, opts)
 			if mErr != nil {
-				fmt.Fprintf(stderr, "libsentra guard: skipping manifest %q: %v\n", mf, mErr)
+				hasUnknown = true
+				act := "WARN"
+				if opts.Strict {
+					act = "BLOCK"
+				}
+				rows = append(rows, CheckRow{
+					Target:  mf,
+					Verdict: "MANIFEST_ERROR",
+					Action:  act,
+					Details: mErr.Error(),
+				})
+				fmt.Fprintf(stderr, "libsentra guard: manifest check error %q: %v\n", mf, mErr)
 				continue
 			}
 			rows = append(rows, mRows...)
@@ -277,6 +340,11 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 	if hasMalicious && opts.FailOn != policy.ThresholdNone {
 		sendTelemetry(ctx, webhookURL, parsed.Manager, rows, "BLOCK", mdmLocked, opts.HTTPClient)
 		fmt.Fprintln(stderr, "libsentra guard: installation BLOCKED — malicious package detected before download/script execution.")
+		return ExitPolicyFailed, nil
+	}
+	if hasQuarantined && opts.FailOn != policy.ThresholdNone {
+		sendTelemetry(ctx, webhookURL, parsed.Manager, rows, "BLOCK_COOLDOWN", mdmLocked, opts.HTTPClient)
+		fmt.Fprintf(stderr, "libsentra guard: installation BLOCKED — package violates release-age cooldown policy (minimum age %s).\n", opts.MinReleaseAge)
 		return ExitPolicyFailed, nil
 	}
 	if opts.Strict && (hasSuspicious || hasUnknown || hasTapRisk) && opts.FailOn != policy.ThresholdNone {
@@ -307,12 +375,61 @@ func Run(ctx context.Context, argv []string, client LookupProvider, opts Options
 	if opts.DryRun {
 		return ExitOK, nil
 	}
-	return opts.ExecFn(ctx, argv, stdin, stdout, stderr)
+	execArgv := argv
+	if opts.NoScripts {
+		execArgv = injectNoScriptsArgs(parsed.Manager, argv)
+	}
+	return opts.ExecFn(ctx, execArgv, stdin, stdout, stderr)
+}
+
+// injectNoScriptsArgs enforces zero-lifecycle-script installation for supported package managers
+// when --no-scripts / LIBSENTRA_GUARD_NO_SCRIPTS=1 is enabled.
+func injectNoScriptsArgs(manager string, argv []string) []string {
+	if len(argv) < 2 {
+		return argv
+	}
+	hasFlag := func(prefix string) bool {
+		for _, a := range argv[1:] {
+			if a == prefix || strings.HasPrefix(a, prefix+"=") {
+				return true
+			}
+		}
+		return false
+	}
+	insertAtEndBeforeDashDash := func(flag string) []string {
+		out := make([]string, 0, len(argv)+1)
+		inserted := false
+		for _, a := range argv {
+			if !inserted && a == "--" {
+				out = append(out, flag)
+				inserted = true
+			}
+			out = append(out, a)
+		}
+		if !inserted {
+			out = append(out, flag)
+		}
+		return out
+	}
+	switch strings.ToLower(strings.TrimSpace(manager)) {
+	case "npm", "pnpm", "yarn", "bun":
+		if hasFlag("--ignore-scripts") {
+			return argv
+		}
+		return insertAtEndBeforeDashDash("--ignore-scripts")
+	case "pip", "pip3":
+		if hasFlag("--only-binary") {
+			return argv
+		}
+		return insertAtEndBeforeDashDash("--only-binary=:all:")
+	default:
+		return argv
+	}
 }
 
 func planAllowsGuard(plan string) bool {
 	switch strings.ToLower(strings.TrimSpace(plan)) {
-	case "paid_1", "paid_2", "paid_3", "starter", "pro", "enterprise":
+	case "free", "paid_1", "paid_2", "paid_3", "starter", "pro", "enterprise":
 		return true
 	default:
 		return false
@@ -327,8 +444,11 @@ func inspectManifestFile(ctx context.Context, client LookupProvider, path string
 		}
 		return nil, false, false, false, err
 	}
-	if info.IsDir() || info.Size() == 0 || info.Size() > api.MaxManifestBytes {
+	if info.IsDir() || info.Size() == 0 {
 		return nil, false, false, false, nil
+	}
+	if info.Size() > api.MaxManifestBytes {
+		return nil, false, false, false, fmt.Errorf("manifest exceeds max size (%d bytes)", api.MaxManifestBytes)
 	}
 	body, err := os.ReadFile(path)
 	if err != nil {
@@ -396,6 +516,22 @@ func confirmPrompt(r io.Reader) bool {
 	return ans == "y" || ans == "yes"
 }
 
+func scrubGuardEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, hasEq := strings.Cut(entry, "=")
+		if !hasEq {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(key)) {
+		case "LIBSENTRA_API_KEY", "LIBSENTRA_GUARD_WEBHOOK_URL", "LIBSENTRA_KEY":
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 func defaultExec(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	binPath, err := exec.LookPath(argv[0])
 	if err != nil {
@@ -405,7 +541,7 @@ func defaultExec(ctx context.Context, argv []string, stdin io.Reader, stdout, st
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	cmd.Env = append(os.Environ(), "LIBSENTRA_GUARD_BYPASS=1")
+	cmd.Env = append(scrubGuardEnv(os.Environ()), "LIBSENTRA_GUARD_BYPASS=1")
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {

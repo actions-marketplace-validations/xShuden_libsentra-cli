@@ -16,9 +16,18 @@ fi
 
 INSTALL_DIR="/usr/local/bin"
 LIBSENTRA_INSTALL_DIR="$INSTALL_DIR"
+LIBSENTRA_CLI_REF="${LIBSENTRA_CLI_REF:-v0.4.0}"
 export LIBSENTRA_INSTALL_DIR
 
-curl -fsSL https://raw.githubusercontent.com/xShuden/libsentra-cli/main/scripts/install.sh | sh
+# SAST #3: download install.sh from a pinned release tag (never floating main) and optionally verify SHA-256.
+TMP_INSTALL="$(mktemp /tmp/libsentra-install.XXXXXX.sh)"
+trap 'rm -f "$TMP_INSTALL"' EXIT
+chmod 700 "$TMP_INSTALL"
+curl -fsSL "https://raw.githubusercontent.com/xShuden/libsentra-cli/${LIBSENTRA_CLI_REF}/scripts/install.sh" -o "$TMP_INSTALL"
+if [ -n "${LIBSENTRA_INSTALL_SH_SHA256:-}" ]; then
+  printf '%s  %s\n' "$LIBSENTRA_INSTALL_SH_SHA256" "$TMP_INSTALL" | shasum -a 256 -c -
+fi
+sh "$TMP_INSTALL"
 
 mkdir -p /etc/libsentra
 chmod 755 /etc/libsentra
